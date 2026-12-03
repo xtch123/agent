@@ -1,6 +1,6 @@
 name: Extra Windows x64 agent
 
-# Independently follows Yeqingky/monitor-agent-win releases.
+# Independently maintains the Windows port in windows/ (MIT).
 # Linux releases are managed by extra-linux.yml and remain GitHub "Latest"
 # for the Linux installer using releases/latest/download.
 on:
@@ -10,6 +10,12 @@ on:
     paths:
       - .github/workflows/extra-windows.yml
       - WINDOWS-EXTRA.md
+      - 'windows/**'
+  pull_request:
+    paths:
+      - .github/workflows/extra-windows.yml
+      - 'windows/**'
+      - WINDOWS-EXTRA.md
   schedule:
     - cron: '47 4 * * *'
 
@@ -17,7 +23,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: extra-windows-release
+  group: extra-windows-release-${{ github.event_name == 'pull_request' && github.ref || 'publish' }}
   cancel-in-progress: false
 
 jobs:
@@ -27,20 +33,27 @@ jobs:
       tag: ${{ steps.windows.outputs.tag }}
       build: ${{ steps.windows.outputs.build }}
     steps:
-      - name: Find the latest Windows port version independently
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Resolve locally maintained Windows version
         id: windows
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag="$(gh release view --repo Yeqingky/monitor-agent-win --json tagName --jq .tagName)"
+          tag="v$(sed -n 's/^version = "\([^"]*\)"/\1/p' windows/Cargo.toml | head -n1)"
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
             echo "::error::Unexpected Windows release tag: $tag"
             exit 1
           }
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           release="windows-$tag"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if gh release view "$release" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             names="$(gh release view "$release" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
             if printf '%s\n' "$names" | grep -Fxq 'monitor-agent-x86_64-pc-windows-gnu.exe' &&
@@ -57,12 +70,13 @@ jobs:
     if: needs.resolve.outputs.build == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: windows
     steps:
-      - name: Checkout Windows port at its own release tag
+      - name: Checkout locally maintained Windows port
         uses: actions/checkout@v7
         with:
-          repository: Yeqingky/monitor-agent-win
-          ref: ${{ needs.resolve.outputs.tag }}
           persist-credentials: false
 
       - name: Verify source version and licence
@@ -84,7 +98,7 @@ jobs:
           targets: x86_64-pc-windows-gnu
           components: clippy, rustfmt
 
-      - name: Check upstream Windows port
+      - name: Check Windows port
         run: |
           cargo fmt --all --check
           cargo check --locked --target x86_64-pc-windows-gnu
@@ -104,13 +118,30 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: independent-windows-x64
-          path: dist/monitor-agent-x86_64-pc-windows-gnu.exe
+          path: windows/dist/monitor-agent-x86_64-pc-windows-gnu.exe
           if-no-files-found: error
           retention-days: 7
 
-  release:
-    needs: [resolve, build]
+  native-test:
+    needs: resolve
     if: needs.resolve.outputs.build == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - run: cargo test --locked --target x86_64-pc-windows-msvc
+
+  release:
+    needs: [resolve, build, native-test]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.resolve.outputs.build == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -138,8 +169,9 @@ jobs:
           else
             gh release create "$release" "dist/$binary" dist/SHA256SUMS \
               --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
               --title "Windows x64 agent ($TAG)" \
-              --notes "Unofficial Windows x64 build of Yeqingky/monitor-agent-win $TAG (MIT). Windows port versions advance independently of the official Linux agent; verify Hub protocol compatibility before deploying. This executable is unsigned." \
+              --notes "Unofficial Windows x64 port maintained in xtch123/agent/windows (MIT), based on Yeqingky/monitor-agent-win v1.2.3 and monitor-probe/agent. Version $TAG. Verify Hub protocol compatibility before deploying. This executable is unsigned." \
               --latest=false
           fi
           echo "Windows $TAG published at $release; Linux releases and Latest remain untouched." >> "$GITHUB_STEP_SUMMARY"

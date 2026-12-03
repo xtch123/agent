@@ -1,6 +1,6 @@
 # monitor-agent · 多架构扩展版
 
-> 基于 [monitor-probe/agent](https://github.com/monitor-probe/agent) 的 Fork，补充官方未发布的 Linux 架构（ARMv7、x86 32 位、RISC-V 等），并独立构建 [Yeqingky/monitor-agent-win](https://github.com/Yeqingky/monitor-agent-win) 的 Windows x64 移植版。
+> 基于 [monitor-probe/agent](https://github.com/monitor-probe/agent) 的 Fork，补充官方未发布的 Linux 架构（ARMv7、x86 32 位、RISC-V 等），并在 [windows/](windows/) 独立维护基于 [Yeqingky/monitor-agent-win](https://github.com/Yeqingky/monitor-agent-win) 的 Windows x64 移植版。
 > **Hub 和官方 x86_64 / ARM64 Agent 不需要替换**；非官方扩展包不具备官方签名，部署前请按需验证。
 
 **快速导航：** [版本状态](#版本状态) · [Hub 升级](#1-升级-hub主控) · [官方 Linux Agent](#2-升级官方-linux-agent) · [ARMv7 等扩展 Agent](#3-升级-armv7-等扩展-linux-agent) · [Windows Agent](#4-升级-windows-x64-agent) · [自动更新机制](#自动构建与版本规则)
@@ -104,9 +104,9 @@ sh install-extra.sh --upgrade
 | 构建流程 | 上游源码 | 本 Fork 发布名 | 触发/升级 |
 |---|---|---|---|
 | [Linux Extra Actions](https://github.com/xtch123/agent/actions/workflows/extra-linux.yml) | `monitor-probe/agent` 最新 Release tag | `extra-vX.Y.Z` | 每天检查，自动编译成功的平台 |
-| [Windows Actions](https://github.com/xtch123/agent/actions/workflows/extra-windows.yml) | `Yeqingky/monitor-agent-win` 最新 Release tag | `windows-vX.Y.Z` | 每天检查，独立于 Linux 版本 |
+| [Windows Actions](https://github.com/xtch123/agent/actions/workflows/extra-windows.yml) | 本仓库 `windows/` 的 Cargo.toml / 锁定源码 | `windows-vX.Y.Z` | PR 验证，main 更新后构建发布，定时补漏 |
 
-**Linux 和 Windows 不必版本号一致**，谁先出新版就先构建谁。本 Fork 的 GitHub **Latest 始终留给 `extra-v*` Linux Release**，以保证 Linux 安装器使用的 `releases/latest/download` 不会误下载 Windows 文件。
+**Linux 和 Windows 不必版本号一致**。Linux 自动跟随官方 Release；Windows 需要审查并移植官方协议改动，再更新 `windows/Cargo.toml` 与锁文件后发布。本 Fork 的 GitHub **Latest 始终留给 `extra-v*` Linux Release**，以保证 Linux 安装器使用的 `releases/latest/download` 不会误下载 Windows 文件。
 
 注意：**GitHub Actions 自动构建发布 ≠ 各主机上的 Agent 自动升级**。各主机仍需按上述命令手动升级。Windows x64 移植版和额外 Linux 架构为**非官方、未签名构建**；CI 成功不代表所有真实机器均已验证通过。
 

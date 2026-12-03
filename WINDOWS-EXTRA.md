@@ -1,6 +1,6 @@
 # Windows x64 Agent（非官方扩展）
 
-本 Fork 的 **Linux** 附加架构继续从 [monitor-probe/agent](https://github.com/monitor-probe/agent) 官方 Release 源码构建。**Windows x64** 单独从 [Yeqingky/monitor-agent-win](https://github.com/Yeqingky/monitor-agent-win) 的对应版本构建，均保留原作者的 MIT 许可和署名。
+本 Fork 的 **Linux** 附加架构继续从 [monitor-probe/agent](https://github.com/monitor-probe/agent) 官方 Release 源码构建。**Windows x64** 从本仓库 `windows/` 构建，基于 [Yeqingky/monitor-agent-win](https://github.com/Yeqingky/monitor-agent-win) v1.2.3 独立维护，保留原作者的 MIT 许可和署名。
 
 该 Windows Agent 使用 Windows API 采集数据、Windows Service 管理后台运行；不是将 Linux 版直接交叉编译。使用之前应阅读 Windows 项目 README 和免责声明，特别是其作者注明代码由 AI 生成。
 
@@ -9,13 +9,13 @@
 | 类型 | 独立上游 | 你的 GitHub Release 命名 | 更新条件 |
 |---|---|---|---|
 | Linux 附加架构（如 ARMv7） | [monitor-probe/agent](https://github.com/monitor-probe/agent) | `extra-vX.Y.Z` | 官方 Linux Agent 有新版本 |
-| Windows x64 | [Yeqingky/monitor-agent-win](https://github.com/Yeqingky/monitor-agent-win) | `windows-vX.Y.Z` | Windows 移植版有新版本 |
+| Windows x64 | 本仓库 `windows/` | `windows-vX.Y.Z` | 本地移植并提升版本 |
 
-- `.github/workflows/extra-linux.yml` 和 `.github/workflows/extra-windows.yml` 分别运行，每天各检查一次自己的上游。
+- `.github/workflows/extra-linux.yml` 和 `.github/workflows/extra-windows.yml` 分别运行；Linux 每日检查官方上游，Windows 在 PR 验证、main 提交及定时任务中检查本地版本。
 - **不要求 Linux 和 Windows 版本号相同**。例如 Linux 已更新到 `extra-v1.2.5`，Windows 还在 `windows-v1.2.3`，两个 Release 都保留。
-- Windows 构建先执行 `cargo fmt`、`cargo check`、Clippy，通过后才生成 `monitor-agent-x86_64-pc-windows-gnu.exe` 与 `SHA256SUMS`。
+- Windows 构建执行 `cargo fmt`、`cargo check`、Clippy 及 Windows runner 上的原生单元测试，通过后才发布 `monitor-agent-x86_64-pc-windows-gnu.exe` 与 `SHA256SUMS`。
 - Windows Release 通过 `--latest=false` 发布，**不会夺走 Linux 的 Latest 标记**。Linux 安装器继续使用 `releases/latest/download`，仍然从 Linux Release 取文件。
-- Windows 发布失败不会阻塞 Linux，反之亦然。Windows 移植版没有更新时不会反复编译。
+- Windows 发布失败不会阻塞 Linux，反之亦然。Windows 已发布相同版本时不会反复编译（PR 始终验证）。
 - 旧 `extra-v1.2.3` 中已经附带的 Windows EXE 作为历史文件原样保留。今后的 Windows 新版本只发布到 `windows-v*`。
 - **Hub 协议兼容性要单独验证**：版本独立不代表任意不同版本组合都一定兼容。
 - 两种额外架构均是非官方、未签名构建，不改变官方 Hub 签名验证，也不会更新/替换 Hub。
