@@ -971,8 +971,8 @@ async fn session(
         result = tokio::time::timeout(CONNECT_DEADLINE, connect) => result,
         _ = shutdown.changed() => return Ok(()),
     };
-    let (mut ws, peer) = connect_result
-        .map_err(|_| anyhow!("no connection after {}s", CONNECT_DEADLINE.as_secs()))??;
+    let (mut ws, peer) =
+        connect_result.map_err(|_| anyhow!("no connection after {}s", CONNECT_DEADLINE.as_secs()))??;
     agent_log!("connected to {peer}");
     *connected = Some(Instant::now());
     let glimpse_from = |facts: &collect::Facts| {

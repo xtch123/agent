@@ -200,7 +200,6 @@ fn round2(value: f32) -> f64 {
     (f64::from(value) * 100.0).round() / 100.0
 }
 
-
 pub struct Collector {
     ifaces: Ifaces,
     prev_cpu: Option<(u64, u64)>,
