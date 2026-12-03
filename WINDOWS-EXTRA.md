@@ -12,14 +12,20 @@
 | Windows x64 | 本仓库 `windows/` | `windows-vX.Y.Z` | 本地移植并提升版本 |
 
 - `.github/workflows/extra-linux.yml` 和 `.github/workflows/extra-windows.yml` 分别运行；Linux 每日检查官方上游，Windows 在 PR 验证、main 提交及定时任务中检查本地版本。
-- **不要求 Linux 和 Windows 版本号相同**。例如 Linux 已更新到 `extra-v1.2.5`，Windows 还在 `windows-v1.2.3`，两个 Release 都保留。
-- Windows 构建执行 `cargo fmt`、`cargo check`、Clippy 及 Windows runner 上的原生单元测试，通过后才发布 `monitor-agent-x86_64-pc-windows-gnu.exe` 与 `SHA256SUMS`。
+- **不要求 Linux 和 Windows 版本号相同**。各自以已发布的 Release 为准；Windows 源码提升版本不等于新 EXE 已发布。
+- Windows 构建执行 `cargo fmt`、`cargo check`、Clippy 及 Windows runner 上的原生单元测试，并验证构建产物上传下载后的字节一致性，通过后才发布 `monitor-agent-x86_64-pc-windows-gnu.exe` 与 `SHA256SUMS`。
 - Windows Release 通过 `--latest=false` 发布，**不会夺走 Linux 的 Latest 标记**。Linux 安装器继续使用 `releases/latest/download`，仍然从 Linux Release 取文件。
 - Windows 发布失败不会阻塞 Linux，反之亦然。Windows 已发布相同版本时不会反复编译（PR 始终验证）。
 - 旧 `extra-v1.2.3` 中已经附带的 Windows EXE 作为历史文件原样保留。今后的 Windows 新版本只发布到 `windows-v*`。
 - **Hub 协议兼容性要单独验证**：版本独立不代表任意不同版本组合都一定兼容。
 - 两种额外架构均是非官方、未签名构建，不改变官方 Hub 签名验证，也不会更新/替换 Hub。
 - Windows 目前只覆盖 x64（amd64），Windows x86 和 ARM64 不在当前构建范围。
+
+## v1.3.0 移植说明
+
+- 同步官方 v1.3.0 的 CPU/Load 舍入、capabilities/sticky 协商、地址过滤、错误日志与共同依赖更新。
+- Hub 未声明 sticky 时完整上报；重连重新建立报告基线。Linux 专属 ZFS/overlay 修复不适用于 Windows。
+- 保留服务安装与现有配置；发布前运行 Windows 原生单元测试，真实服务与 Hub 联调仍需实机检查。
 
 ## 安装 Windows 节点
 
@@ -55,5 +61,5 @@
 
 - Hub 继续使用官方版本；Windows 版使用相同 `/api/agent/ws` WebSocket 和 `hello`、`report`、`ping.result` 消息。
 - 原有 Linux ARMv7 等发布和安装器不受影响。
-- CI 成功仅能证明交叉编译成功，无法证明 Windows 实机的采样准确、开机自启或兼容所有 Windows 版本；首次部署请实机核实。
+- CI 检查包括交叉编译及 Windows 原生单元测试，但无法证明 Windows 实机的采样准确、开机自启或兼容所有 Windows 版本；首次部署请实机核实。
 - EXE 目前未进行 Windows Authenticode 代码签名；SHA256 只能检验与 Release 文件是否一致，不等同于来源签名。

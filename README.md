@@ -14,16 +14,18 @@
 [![额外 Linux 架构](https://img.shields.io/github/v/release/xtch123/agent?label=Linux%20Extra&filter=extra-v%2A&sort=date&display_name=tag)](https://github.com/xtch123/agent/releases?q=extra-v)
 [![Windows x64](https://img.shields.io/github/v/release/xtch123/agent?label=Windows%20x64&filter=windows-v%2A&sort=date&display_name=tag)](https://github.com/xtch123/agent/releases?q=windows-v)
 
-**版本快照（2026-11-04 已核对）：**
+**下载入口（始终以发布页为准）：**
 
-| 组件 | 最新发布版本 | 发布页 / 下载 |
-|---|---|---|
-| 官方 Hub | **v1.5.1** | [官方 Hub Releases](https://github.com/monitor-probe/monitor/releases/latest) |
-| 官方 Linux Agent（x86_64、ARM64） | **v1.2.3** | [官方 Agent Releases](https://github.com/monitor-probe/agent/releases/latest) |
-| 本 Fork Linux 扩展架构 | **extra-v1.2.3** | [Linux 扩展版](https://github.com/xtch123/agent/releases/tag/extra-v1.2.3) |
-| 本 Fork Windows x64 | **windows-v1.2.3** | [Windows 扩展版](https://github.com/xtch123/agent/releases/tag/windows-v1.2.3) |
+| 组件 | 发布页 / 下载 |
+|---|---|
+| 官方 Hub | [官方 Hub Releases](https://github.com/monitor-probe/monitor/releases/latest) |
+| 官方 Linux Agent（x86_64、ARM64） | [官方 Agent Releases](https://github.com/monitor-probe/agent/releases/latest) |
+| 本 Fork Linux 扩展架构 | [Linux 扩展版 Latest](https://github.com/xtch123/agent/releases/latest) |
+| 本 Fork Windows x64 | [Windows 专属 Releases](https://github.com/xtch123/agent/releases?q=windows-v) |
 
-> 快照数字是该日记录，**后续查最新版看上方徽章 / 链接，不要只看表格**。官方 Hub 面板「更新」页可检查节点当前版本是否落后。最新版本号不同不一定导致连接失败，但仍需确认协议兼容。
+> 不再维护容易过期的静态版本快照。请以上方动态徽章及各 Release 实际产物为准；Windows 源码版本可能领先于尚在构建的 Release。官方 Hub 面板「更新」页可检查已安装节点的版本。
+
+**v1.3.0 系列：** Windows 移植已改为在本仓库独立维护，包含 CPU/Load 两位小数、capabilities/sticky 上报优化（需要支持该能力的 Hub，例如 1.6.0），未声明能力的旧 Hub 仍接收完整报告。Windows 发布须通过 GNU 构建、Clippy、原生测试及产物上传下载校验，实际服务兼容性仍需实机验证。
 
 ## 常用更新指令（收藏这里）
 
@@ -68,7 +70,7 @@ docker pull ghcr.io/monitor-probe/monitor:latest
 curl -fsSL https://hub.example.com/install.sh | sh -s -- --upgrade
 ```
 
-升级自动复用本机 Token、Hub 地址、统计网卡和上报间隔，不会创建新节点。普通用户可把管道右侧改成 `sudo sh -s -- --upgrade`；[官方批量升级说明](https://monitor-document.pages.dev/install/batch)。
+升级自动复用本机 Token、Hub 地址、统计网卡和上报间隔，不会创建新节点。官方 v1.3.0 升级时若原 Hub 使用远端明文 `http://`，须显式附加 `--insecure`；优先使用 HTTPS。普通用户可把管道右侧改成 `sudo sh -s -- --upgrade`；[官方批量升级说明](https://monitor-document.pages.dev/install/batch)。
 
 ### 3. 升级 ARMv7 等扩展 Linux Agent
 
@@ -91,7 +93,7 @@ sh install-extra.sh --upgrade
 .\monitor-agent-x86_64-pc-windows-gnu.exe install
 ```
 
-已有服务时复用之前的配置和 Token。**首次安装**则需要从 Hub 新建节点，执行：
+已有服务时复用之前的配置和 Token；升级后用同一 EXE 执行 `status`，并在 Hub 确认节点恢复在线、版本及指标正常。**首次安装**则需要从 Hub 新建节点，执行：
 
 ```powershell
 .\monitor-agent-x86_64-pc-windows-gnu.exe install --server https://hub.example.com --token YOUR_NODE_TOKEN
