@@ -18,7 +18,7 @@
 
 ## 更新来源
 
-每次触发时读取官方仓库的最新 Release tag，然后直接检出 `monitor-probe/agent` 对应 tag 进行构建，**与 Fork 的 main 是否同步无关**。默认每天检查，也支持 Actions 里的 Run workflow。成功的产物自动发布到本 Fork 的 `extra-vX.Y.Z` Release，配套 `SHA256SUMS`。已发布该版本则跳过。
+每次触发时读取官方仓库的最新 Release tag，然后直接检出 `monitor-probe/agent` 对应 tag 进行构建，**与 Fork 的 main 是否同步无关**。默认每天检查，也支持 Actions 里的 Run workflow。成功的产物自动发布到本 Fork 的 `extra-vX.Y.Z` Release，配套 `SHA256SUMS`。已发布该版本则跳过。遇到上游暂未发布修复的安全漏洞，可在 `security/extra-vX.Y.Z-security.1/Cargo.lock` 固定经过审查的依赖补丁，重新构建同一上游版本并发布独立安全修订（例如 `extra-v1.3.0-security.1`）；不覆盖历史 Release。构建前审计实际锁文件，安全修订保留上一版已发布的所有架构。2026-12-07 修订升级 serde_json 至 1.0.157（RUSTSEC-2026-0649、0650），pin-project-lite 至 0.2.19。
 
 发布的额外架构二进制没有官方 Ed25519 签名，不能作为官方 Hub 的 `/agent/ARCH` 签名文件。这也是为什么单独从 Fork 的 Release 下载。
 

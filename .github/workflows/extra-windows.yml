@@ -98,6 +98,11 @@ jobs:
           targets: x86_64-pc-windows-gnu
           components: clippy, rustfmt
 
+      - name: Audit locked Windows dependencies
+        run: |
+          cargo install --locked cargo-audit
+          cargo audit --file Cargo.lock
+
       - name: Check Windows port
         run: |
           cargo fmt --all --check

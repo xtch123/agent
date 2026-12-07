@@ -7,6 +7,7 @@ on:
     paths:
       - .github/workflows/extra-linux.yml
       - scripts/install-extra.sh
+      - 'security/**'
   schedule:
     - cron: '23 4 * * *'
 
@@ -32,8 +33,12 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.upstream.outputs.tag }}
+      release_tag: ${{ steps.upstream.outputs.release_tag }}
       build: ${{ steps.upstream.outputs.build }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Find upstream release
         id: upstream
         env:
@@ -44,15 +49,47 @@ jobs:
           tag="$(gh release view --repo monitor-probe/agent --json tagName -q .tagName)"
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          if gh release view "extra-$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          release="extra-$tag"
+          if [[ -f "security/$release-security.1/Cargo.lock" ]]; then
+            release="$release-security.1"
+          fi
+          echo "release_tag=$release" >> "$GITHUB_OUTPUT"
+          if gh release view "$release" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "build=false" >> "$GITHUB_OUTPUT"
-            echo "extra-$tag already published" >> "$GITHUB_STEP_SUMMARY"
+            echo "$release already published" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "build=true" >> "$GITHUB_OUTPUT"
           fi
 
-  build:
+  security-audit:
     needs: resolve
+    if: needs.resolve.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo install --locked cargo-audit
+      - name: Audit selected upstream dependency lockfile
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          RELEASE: ${{ needs.resolve.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [[ "$RELEASE" == "extra-$TAG" ]]; then
+            gh api "repos/monitor-probe/agent/contents/Cargo.lock?ref=$TAG" --jq .content | base64 -d > release.lock
+          else
+            cp "security/$RELEASE/Cargo.lock" release.lock
+          fi
+          test -s release.lock
+          cargo audit --file release.lock
+
+  build:
+    needs: [resolve, security-audit]
     if: needs.resolve.outputs.build == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -87,6 +124,29 @@ jobs:
           repository: monitor-probe/agent
           ref: ${{ needs.resolve.outputs.tag }}
           persist-credentials: false
+
+      - name: Checkout pinned security lockfile
+        if: needs.resolve.outputs.release_tag != format('extra-{0}', needs.resolve.outputs.tag)
+        uses: actions/checkout@v7
+        with:
+          path: .fork-config
+          persist-credentials: false
+
+      - name: Apply reviewed security dependency update
+        if: needs.resolve.outputs.release_tag != format('extra-{0}', needs.resolve.outputs.tag)
+        env:
+          RELEASE: ${{ needs.resolve.outputs.release_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$RELEASE" == extra-v1.3.0-security.1 ]]; then
+            test "$(git hash-object Cargo.lock)" = "3288f97635aee669153de2c1a8e7cb4ee7e74651"
+          else
+            echo "::error::Unknown security lockfile provenance: $RELEASE"
+            exit 1
+          fi
+          cp ".fork-config/security/$RELEASE/Cargo.lock" Cargo.lock
+          rm -rf .fork-config
 
       - name: Verify Cargo version
         env:
@@ -131,7 +191,7 @@ jobs:
           retention-days: 7
 
   release:
-    needs: [validate, resolve, build]
+    needs: [validate, resolve, security-audit, build]
     if: needs.resolve.outputs.build == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -145,9 +205,20 @@ jobs:
 
       - name: Verify required build and make checksums
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          RELEASE: ${{ needs.resolve.outputs.release_tag }}
         run: |
           set -euo pipefail
           test -s dist/monitor-agent-armv7-unknown-linux-musleabihf
+          # A security rebuild must not drop architectures available in the old release.
+          if [[ "$RELEASE" != "extra-$TAG" ]]; then
+            names="$(gh release view "extra-$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+            while IFS= read -r name; do
+              case "$name" in monitor-agent-*) test -s "dist/$name" || { echo "::error::Security rebuild missing $name"; exit 1; } ;; esac
+            done <<< "$names"
+          fi
           ( cd dist && sha256sum monitor-agent-* > SHA256SUMS )
           ( cd dist && ls -1 monitor-agent-* ) >> "$GITHUB_STEP_SUMMARY"
 
@@ -155,11 +226,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.resolve.outputs.tag }}
+          RELEASE: ${{ needs.resolve.outputs.release_tag }}
         shell: bash
         run: |
           set -euo pipefail
-          gh release create "extra-$TAG" dist/* \
+          notes="Unofficial unsigned builds of monitor-probe/agent $TAG for additional Linux architectures. Verify on actual hardware. Official Hub signature verification is unchanged."
+          if [[ "$RELEASE" != "extra-$TAG" ]]; then
+            notes="$notes Security rebuild: patched dependency lockfile at security/$RELEASE/Cargo.lock; upstream source version unchanged."
+          fi
+          gh release create "$RELEASE" dist/* \
             --repo "$GITHUB_REPOSITORY" \
-            --title "Extra Linux agent builds ($TAG)" \
-            --notes "Unofficial unsigned builds of monitor-probe/agent $TAG for additional Linux architectures. Verify on actual hardware. Official Hub signature verification is unchanged." \
+            --target "$GITHUB_SHA" \
+            --title "Extra Linux agent builds ($RELEASE)" \
+            --notes "$notes" \
             --latest

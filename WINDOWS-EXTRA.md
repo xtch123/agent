@@ -27,6 +27,12 @@
 - Hub 未声明 sticky 时完整上报；重连重新建立报告基线。Linux 专属 ZFS/overlay 修复不适用于 Windows。
 - 保留服务安装与现有配置；发布前运行 Windows 原生单元测试，真实服务与 Hub 联调仍需实机检查。
 
+## v1.3.1 安全修订（2026-12-07）
+
+- 仅升级锁定依赖：serde_json 1.0.157（RUSTSEC-2026-0649、0650）及 pin-project-lite 0.2.19；不改变 Hub 协议或服务配置。
+- 新增构建前依赖安全审计，保留既有格式、Clippy、GNU 编译和 Windows 原生测试。
+- 请以实际发布的 `windows-v1.3.1` 及其校验和为准；旧版 EXE 不会自动升级。
+
 ## 安装 Windows 节点
 
 1. 在极简探针 Hub 后台创建一个节点，复制 Hub 的 HTTPS URL 和节点 Token。

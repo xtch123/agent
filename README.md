@@ -25,6 +25,8 @@
 
 > 不再维护容易过期的静态版本快照。请以上方动态徽章及各 Release 实际产物为准；Windows 源码版本可能领先于尚在构建的 Release。官方 Hub 面板「更新」页可检查已安装节点的版本。
 
+**安全修订（2026-12-07）：** serde_json 升级至 1.0.157，修复 RUSTSEC-2026-0649、0650；同时更新已撤回的 pin-project-lite。Windows 使用独立 v1.3.1 安全版本；额外 Linux 使用 `extra-v1.3.0-security.1` 安全重构，不改变官方源码版本。以实际 Release 构建结果为准，官方 Linux 节点仍由官方升级流程负责。
+
 **v1.3.0 系列：** Windows 移植已改为在本仓库独立维护，包含 CPU/Load 两位小数、capabilities/sticky 上报优化（需要支持该能力的 Hub，例如 1.6.0），未声明能力的旧 Hub 仍接收完整报告。Windows 发布须通过 GNU 构建、Clippy、原生测试及产物上传下载校验，实际服务兼容性仍需实机验证。
 
 ## 常用更新指令（收藏这里）
