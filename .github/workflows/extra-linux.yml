@@ -8,6 +8,8 @@ on:
       - .github/workflows/extra-linux.yml
       - scripts/install-extra.sh
       - 'security/**'
+      - scripts/release-version.py
+      - scripts/test-release-version.py
   schedule:
     - cron: '23 4 * * *'
 
@@ -28,6 +30,7 @@ jobs:
           dash -n scripts/install-extra.sh
           bash -n scripts/install-extra.sh
           sh scripts/install-extra.sh --help >/dev/null
+          python3 scripts/test-release-version.py
 
   resolve:
     runs-on: ubuntu-latest
@@ -49,10 +52,7 @@ jobs:
           tag="$(gh release view --repo monitor-probe/agent --json tagName -q .tagName)"
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          release="extra-$tag"
-          if [[ -f "security/$release-security.1/Cargo.lock" ]]; then
-            release="$release-security.1"
-          fi
+          release="$(python3 scripts/release-version.py extra "$tag")"
           echo "release_tag=$release" >> "$GITHUB_OUTPUT"
           if gh release view "$release" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "build=false" >> "$GITHUB_OUTPUT"
@@ -139,12 +139,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$RELEASE" == extra-v1.3.0-security.1 ]]; then
-            test "$(git hash-object Cargo.lock)" = "3288f97635aee669153de2c1a8e7cb4ee7e74651"
-          else
-            echo "::error::Unknown security lockfile provenance: $RELEASE"
-            exit 1
-          fi
+          expected="$(cat ".fork-config/security/$RELEASE/upstream-lock.sha")"
+          [[ "$expected" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git hash-object Cargo.lock)" = "$expected"
           cp ".fork-config/security/$RELEASE/Cargo.lock" Cargo.lock
           rm -rf .fork-config
 
@@ -214,10 +211,14 @@ jobs:
           test -s dist/monitor-agent-armv7-unknown-linux-musleabihf
           # A security rebuild must not drop architectures available in the old release.
           if [[ "$RELEASE" != "extra-$TAG" ]]; then
-            names="$(gh release view "extra-$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
-            while IFS= read -r name; do
-              case "$name" in monitor-agent-*) test -s "dist/$name" || { echo "::error::Security rebuild missing $name"; exit 1; } ;; esac
-            done <<< "$names"
+            previous="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,isDraft,isPrerelease --jq '.[] | select(.isDraft == false and .isPrerelease == false) | .tagName' | grep -E "^extra-${TAG//./[.]}(-security[.][1-9][0-9]*)?$" | sort -V || true)"
+            while IFS= read -r old; do
+              [[ -n "$old" && "$old" != "$RELEASE" ]] || continue
+              names="$(gh release view "$old" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+              while IFS= read -r name; do
+                case "$name" in monitor-agent-*) test -s "dist/$name" || { echo "::error::Security rebuild missing $name from $old"; exit 1; } ;; esac
+              done <<< "$names"
+            done <<< "$previous"
           fi
           ( cd dist && sha256sum monitor-agent-* > SHA256SUMS )
           ( cd dist && ls -1 monitor-agent-* ) >> "$GITHUB_STEP_SUMMARY"

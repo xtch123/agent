@@ -12,7 +12,7 @@
 | Windows x64 | 本仓库 `windows/` | `windows-vX.Y.Z` | 本地移植并提升版本 |
 
 - `.github/workflows/extra-linux.yml` 和 `.github/workflows/extra-windows.yml` 分别运行；Linux 每日检查官方上游，Windows 在 PR 验证、main 提交及定时任务中检查本地版本。
-- **不要求 Linux 和 Windows 版本号相同**。各自以已发布的 Release 为准；Windows 源码提升版本不等于新 EXE 已发布。
+- **两条发布线可独立跟进，但基础版本必须对应官方上游版本。** 安全修订只增加 Release 后缀 `-security.N`，不增加 Agent 上报版本；Windows 源码更新不等于新 EXE 已发布。
 - Windows 构建执行 `cargo fmt`、`cargo check`、Clippy 及 Windows runner 上的原生单元测试，并验证构建产物上传下载后的字节一致性，通过后才发布 `monitor-agent-x86_64-pc-windows-gnu.exe` 与 `SHA256SUMS`。
 - Windows Release 通过 `--latest=false` 发布，**不会夺走 Linux 的 Latest 标记**。Linux 安装器继续使用 `releases/latest/download`，仍然从 Linux Release 取文件。
 - Windows 发布失败不会阻塞 Linux，反之亦然。Windows 已发布相同版本时不会反复编译（PR 始终验证）。
@@ -27,11 +27,12 @@
 - Hub 未声明 sticky 时完整上报；重连重新建立报告基线。Linux 专属 ZFS/overlay 修复不适用于 Windows。
 - 保留服务安装与现有配置；发布前运行 Windows 原生单元测试，真实服务与 Hub 联调仍需实机检查。
 
-## v1.3.1 安全修订（2026-12-07）
+## v1.3.0-security.1 安全修订（2026-12-07 / 08）
 
 - 仅升级锁定依赖：serde_json 1.0.157（RUSTSEC-2026-0649、0650）及 pin-project-lite 0.2.19；不改变 Hub 协议或服务配置。
 - 新增构建前依赖安全审计，保留既有格式、Clippy、GNU 编译和 Windows 原生测试。
-- 请以实际发布的 `windows-v1.3.1` 及其校验和为准；旧版 EXE 不会自动升级。
+- Agent 上报版本仍为 v1.3.0；GitHub Release 后缀由 `windows/security-revision` 指定。后续安全修订递增 N，正式上游升级时将基础版本更新并重置 N=0。
+- 请以实际发布的 `windows-v1.3.0-security.1` 及校验和为准；旧版 EXE 不会自动升级。此前误命名的 `windows-v1.3.1` 在替代版本构建成功后归档为 `legacy-windows-v1.3.1`，保留原始文件，不再作为正常发布版本。
 
 ## 安装 Windows 节点
 

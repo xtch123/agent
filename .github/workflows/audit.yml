@@ -3,9 +3,9 @@ name: audit
 on:
   push:
     branches: [main]
-    paths: ["Cargo.lock", "Cargo.toml", "windows/Cargo.lock", "windows/Cargo.toml", "security/**", ".github/workflows/audit.yml"]
+    paths: ["Cargo.lock", "Cargo.toml", "windows/Cargo.lock", "windows/Cargo.toml", "security/**", "windows/security-revision", "scripts/release-version.py", "scripts/test-release-version.py", ".github/workflows/audit.yml"]
   pull_request:
-    paths: ["Cargo.lock", "Cargo.toml", "windows/Cargo.lock", "windows/Cargo.toml", "security/**", ".github/workflows/audit.yml"]
+    paths: ["Cargo.lock", "Cargo.toml", "windows/Cargo.lock", "windows/Cargo.toml", "security/**", "windows/security-revision", "scripts/release-version.py", "scripts/test-release-version.py", ".github/workflows/audit.yml"]
   schedule:
     - cron: "17 3 * * *"
   workflow_dispatch:
@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   audit:
-    if: github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch'))
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -28,6 +28,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo install --locked cargo-audit
+      - run: python3 scripts/test-release-version.py
       - run: cargo audit --file Cargo.lock
       - run: cargo audit --file windows/Cargo.lock
 
@@ -36,7 +37,7 @@ jobs:
   # Security rebuild tags contain the exact patched upstream lockfile.
   # Fail closed on missing metadata or any vulnerable locked dependency.
   released:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch'))
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -69,7 +70,7 @@ jobs:
               exit 1
             fi
           else
-            release="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,isDraft,isPrerelease --jq '[.[] | select(.isDraft == false and .isPrerelease == false and (.tagName | test("^windows-v[0-9]+[.][0-9]+[.][0-9]+$")))][0].tagName // empty')"
+            release="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,isDraft,isPrerelease | python3 scripts/release-version.py latest-windows)"
             test -n "$release"
             git show "$release:windows/Cargo.lock" > release.lock
           fi
