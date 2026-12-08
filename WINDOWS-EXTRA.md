@@ -6,6 +6,8 @@
 
 **入口：** [项目首页](README.md) · [全部 Releases](https://github.com/xtch123/agent/releases) · [Windows 构建记录](https://github.com/xtch123/agent/actions/workflows/extra-windows.yml) · [安全审计](https://github.com/xtch123/agent/actions/workflows/audit.yml) · [Windows 源码](windows/)
 
+**已发布的 v1.3.0 安全修订：** [Release](https://github.com/xtch123/agent/releases/tag/windows-v1.3.0-security.1) · [EXE](https://github.com/xtch123/agent/releases/download/windows-v1.3.0-security.1/monitor-agent-x86_64-pc-windows-gnu.exe) · [SHA256SUMS](https://github.com/xtch123/agent/releases/download/windows-v1.3.0-security.1/SHA256SUMS)。这是固定版本链接，后续新版请从上方全部 Releases 选择。
+
 ## 更新策略（Linux / Windows 完全独立）
 
 | 类型 | 独立上游 | 你的 GitHub Release 命名 | 更新条件 |
