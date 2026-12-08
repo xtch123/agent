@@ -4,6 +4,8 @@
 
 该 Windows Agent 使用 Windows API 采集数据、Windows Service 管理后台运行；不是将 Linux 版直接交叉编译。使用之前应阅读 Windows 项目 README 和免责声明，特别是其作者注明代码由 AI 生成。
 
+**入口：** [项目首页](README.md) · [全部 Releases](https://github.com/xtch123/agent/releases) · [Windows 构建记录](https://github.com/xtch123/agent/actions/workflows/extra-windows.yml) · [安全审计](https://github.com/xtch123/agent/actions/workflows/audit.yml) · [Windows 源码](windows/)
+
 ## 更新策略（Linux / Windows 完全独立）
 
 | 类型 | 独立上游 | 你的 GitHub Release 命名 | 更新条件 |
@@ -37,7 +39,7 @@
 ## 安装 Windows 节点
 
 1. 在极简探针 Hub 后台创建一个节点，复制 Hub 的 HTTPS URL 和节点 Token。
-2. 前往 [Fork Releases](https://github.com/xtch123/agent/releases)（选择 `windows-v*`，不要通过 `releases/latest` 进入 Linux 版本），下载最新 Windows 专用 `windows-vX.Y.Z` Release 下的 `monitor-agent-x86_64-pc-windows-gnu.exe` 和 `SHA256SUMS`。
+2. 前往 [全部 Releases](https://github.com/xtch123/agent/releases)，选择基础版本最高且安全修订号最大的正式 `windows-vX.Y.Z` 或 `windows-vX.Y.Z-security.N`，展开 Assets，下载 `monitor-agent-x86_64-pc-windows-gnu.exe` 和 `SHA256SUMS`。不要选 `extra-*` 或 `legacy-*`，也不要通过 `releases/latest` 下载 Windows。旧错误命名 v1.3.1 在归档完成前也不应作为正式新版。
 3. 检查 SHA256（在 PowerShell 中执行 `Get-FileHash .\monitor-agent-x86_64-pc-windows-gnu.exe -Algorithm SHA256`，与 SHA256SUMS 中对应文件的值比较）。
 4. **以管理员身份**启动 PowerShell，进入下载目录后运行：
 
@@ -56,13 +58,13 @@
 
 ## 升级 Windows 节点
 
-下载最新 `windows-vX.Y.Z` Release 的新版 EXE、核对校验和，再在管理员 PowerShell 中运行：
+按上面的 [安装 Windows 节点](#安装-windows-节点) 下载正确的正式 Release 的新版 EXE、核对校验和，再在管理员 PowerShell 中运行：
 
 ```powershell
 .\monitor-agent-x86_64-pc-windows-gnu.exe install
 ```
 
-同一服务名的升级沿用 Windows 本机保存的配置；无需重新填写 Token。**Windows 的 Agent 不会因为 Fork 出了新 Release 就自动在电脑上升级**，仍需到 Windows 主机运行命令。
+同一服务名的升级沿用 Windows 本机保存的配置；无需重新填写 Token。安全修订的 Agent 上报基础版本不变，不能只凭 Hub 上的版本号判断是否已安装安全修订。**Windows 的 Agent 不会因为 Fork 出了新 Release 就自动在电脑上升级**，仍需到 Windows 主机运行命令。
 
 ## 支持边界
 

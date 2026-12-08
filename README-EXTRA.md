@@ -2,6 +2,8 @@
 
 这是针对 [monitor-probe/agent](https://github.com/monitor-probe/agent) 的**非官方**附加构建，不替换官方 Hub，也不改变 Hub 的数字签名校验。
 
+**入口：** [项目首页](README.md) · [Linux 最新 Release](https://github.com/xtch123/agent/releases/latest) · [校验文件](https://github.com/xtch123/agent/releases/latest/download/SHA256SUMS) · [Linux 构建记录](https://github.com/xtch123/agent/actions/workflows/extra-linux.yml)
+
 ## 覆盖范围
 
 官方上游只发布 Linux x86_64 和 AArch64。此 Fork 通过 `.github/workflows/extra-linux.yml` 自动尝试以下额外目标：
@@ -51,8 +53,8 @@ sh install-extra.sh --upgrade
 
 ## 运行验证
 
-1. 查看 Fork 的 Actions → **Extra Linux architectures** 是否运行。
-2. 查看 Releases 是否出现 `extra-vX.Y.Z`，且有 ARMv7 文件和 `SHA256SUMS`。
+1. 查看 [Extra Linux architectures](https://github.com/xtch123/agent/actions/workflows/extra-linux.yml) 的执行结果。
+2. 打开 [Linux 最新 Release](https://github.com/xtch123/agent/releases/latest)，确认所需架构文件和 `SHA256SUMS` 均存在。安全修订的 tag 带 `-security.N`。
 3. 在小鸡执行 `uname -m`、`/opt/monitor/monitor-agent --help`，检查 Hub 节点是否上线。
 4. 与机器 `free`、`df`、`/proc/net/dev` 逐项比较读数。
 5. 手动重启容器，核实 Agent 是否自动恢复；不恢复则配置容器持久化启动。

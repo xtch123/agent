@@ -3,33 +3,34 @@
 > 基于 [monitor-probe/agent](https://github.com/monitor-probe/agent) 的 Fork，补充官方未发布的 Linux 架构（ARMv7、x86 32 位、RISC-V 等），并在 [windows/](windows/) 独立维护基于 [Yeqingky/monitor-agent-win](https://github.com/Yeqingky/monitor-agent-win) 的 Windows x64 移植版。
 > **Hub 和官方 x86_64 / ARM64 Agent 不需要替换**；非官方扩展包不具备官方签名，部署前请按需验证。
 
-**快速导航：** [版本状态](#版本状态) · [Hub 升级](#1-升级-hub主控) · [官方 Linux Agent](#2-升级官方-linux-agent) · [ARMv7 等扩展 Agent](#3-升级-armv7-等扩展-linux-agent) · [Windows Agent](#4-升级-windows-x64-agent) · [自动更新机制](#自动构建与版本规则)
+**快速导航：** [下载与版本](#downloads) · [Hub 升级](#hub-upgrade) · [官方 Linux Agent](#official-linux) · [扩展 Linux Agent](#extra-linux) · [Windows Agent](#windows-agent) · [构建与版本规则](#release-policy)
 
-## 版本状态
+<a name="downloads"></a>
 
-下方徽章从 GitHub Release 获取，**以后上游或本 Fork 发布新版时会随之刷新**（徽章服务可能有缓存）。这里显示的是**最新发布版本，不是 VPS/电脑上实际安装的版本**。
+## 下载与版本
+
+以下入口区分官方与本 Fork。徽章可能缓存，实际版本以 Release 中的资产为准。
 
 [![Hub 最新发布](https://img.shields.io/github/v/release/monitor-probe/monitor?label=Hub%20%28official%29)](https://github.com/monitor-probe/monitor/releases/latest)
 [![Linux Agent 最新发布](https://img.shields.io/github/v/release/monitor-probe/agent?label=Linux%20Agent%20%28official%29)](https://github.com/monitor-probe/agent/releases/latest)
-[![额外 Linux 架构](https://img.shields.io/github/v/release/xtch123/agent?label=Linux%20Extra&filter=extra-v%2A&sort=date&display_name=tag)](https://github.com/xtch123/agent/releases?q=extra-v)
-[![Windows x64](https://img.shields.io/github/v/release/xtch123/agent?label=Windows%20x64&filter=windows-v%2A&sort=date&display_name=tag)](https://github.com/xtch123/agent/releases?q=windows-v)
+[![额外 Linux 架构](https://img.shields.io/github/v/release/xtch123/agent?label=Linux%20Extra&display_name=tag)](https://github.com/xtch123/agent/releases/latest)
 
-**下载入口（始终以发布页为准）：**
+| 组件 | 下载入口 | 安装 / 升级 |
+|---|---|---|
+| 官方 Hub（主控） | [最新正式发布](https://github.com/monitor-probe/monitor/releases/latest) · [全部版本](https://github.com/monitor-probe/monitor/releases) | [升级 Hub](#hub-upgrade) |
+| 官方 Linux Agent（x86_64、ARM64） | [最新正式发布](https://github.com/monitor-probe/agent/releases/latest) · [全部版本](https://github.com/monitor-probe/agent/releases) | [升级官方 Agent](#official-linux) |
+| 本 Fork Linux 扩展（ARMv7 等） | [最新扩展版及全部资产](https://github.com/xtch123/agent/releases/latest) · [SHA256SUMS](https://github.com/xtch123/agent/releases/latest/download/SHA256SUMS) | [扩展版指南](README-EXTRA.md) |
+| 本 Fork Windows x64 | [发布列表（选择 windows-v*）](https://github.com/xtch123/agent/releases) | [Windows 下载与安装](WINDOWS-EXTRA.md) |
 
-| 组件 | 发布页 / 下载 |
-|---|---|
-| 官方 Hub | [官方 Hub Releases](https://github.com/monitor-probe/monitor/releases/latest) |
-| 官方 Linux Agent（x86_64、ARM64） | [官方 Agent Releases](https://github.com/monitor-probe/agent/releases/latest) |
-| 本 Fork Linux 扩展架构 | [Linux 扩展版 Latest](https://github.com/xtch123/agent/releases/latest) |
-| 本 Fork Windows x64 | [Windows 专属 Releases](https://github.com/xtch123/agent/releases?q=windows-v) |
-
-> 不再维护容易过期的静态版本快照。请以上方动态徽章及各 Release 实际产物为准；Windows 源码版本可能领先于尚在构建的 Release。官方 Hub 面板「更新」页可检查已安装节点的版本。
+> Windows 和 Linux 共用 Release 列表。仓库的 Latest 始终指向 Linux，不适用于 Windows；Windows 请选择基础版本最高、同基础版本安全修订号最大的正式 windows-v*，不要选择 legacy-* 归档。GitHub 的 releases?q=... 不作为下载入口。已安装版本请在对应主机或 Hub 查看。
 
 **安全修订（2026-12-07）：** serde_json 升级至 1.0.157，修复 RUSTSEC-2026-0649、0650；同时更新已撤回的 pin-project-lite。Windows 与额外 Linux 分别使用 `windows-v1.3.0-security.1`、`extra-v1.3.0-security.1`，Agent 上报仍为 v1.3.0。先前误命名的 Windows v1.3.1 在替代版本通过构建后归档，不作为正式版本。以实际 Release 构建结果为准，官方 Linux 节点仍由官方升级流程负责。
 
 **v1.3.0 系列：** Windows 移植已改为在本仓库独立维护，包含 CPU/Load 两位小数、capabilities/sticky 上报优化（需要支持该能力的 Hub，例如 1.6.0），未声明能力的旧 Hub 仍接收完整报告。Windows 发布须通过 GNU 构建、Clippy、原生测试及产物上传下载校验，实际服务兼容性仍需实机验证。
 
 ## 常用更新指令（收藏这里）
+
+<a name="hub-upgrade"></a>
 
 ### 1. 升级 Hub（主控）
 
@@ -62,6 +63,8 @@ docker pull ghcr.io/monitor-probe/monitor:latest
 
 详细操作：[Hub 官方安装脚本](https://github.com/monitor-probe/monitor/blob/main/install-hub.sh) · [官方 Docker 升级文档](https://monitor-document.pages.dev/install/docker)。
 
+<a name="official-linux"></a>
+
 ### 2. 升级官方 Linux Agent
 
 **适用：** 官方 x86_64、ARM64 Agent，曾用 Hub 面板生成的官方脚本安装。
@@ -73,6 +76,8 @@ curl -fsSL https://hub.example.com/install.sh | sh -s -- --upgrade
 ```
 
 升级自动复用本机 Token、Hub 地址、统计网卡和上报间隔，不会创建新节点。官方 v1.3.0 升级时若原 Hub 使用远端明文 `http://`，须显式附加 `--insecure`；优先使用 HTTPS。普通用户可把管道右侧改成 `sudo sh -s -- --upgrade`；[官方批量升级说明](https://monitor-document.pages.dev/install/batch)。
+
+<a name="extra-linux"></a>
 
 ### 3. 升级 ARMv7 等扩展 Linux Agent
 
@@ -87,9 +92,11 @@ sh install-extra.sh --upgrade
 
 首次安装或需要指定网卡请看 [README-EXTRA.md](README-EXTRA.md)。扩展版从本 Fork Linux 最新 Release 下载；如果运行在无 systemd/OpenRC 的容器中，重启后自启仍需容器侧单独配置。
 
+<a name="windows-agent"></a>
+
 ### 4. 升级 Windows x64 Agent
 
-从 [Windows 专属 Releases](https://github.com/xtch123/agent/releases?q=windows-v) 选择最新 `windows-v*`，下载 `monitor-agent-x86_64-pc-windows-gnu.exe`，核对该 Release 的 `SHA256SUMS`，然后在**管理员 PowerShell** 中进入 EXE 所在目录执行：
+从 [Windows 下载与安装指南](WINDOWS-EXTRA.md) 进入 [全部 Releases](https://github.com/xtch123/agent/releases)，选择最新有效的 `windows-v*`，下载 `monitor-agent-x86_64-pc-windows-gnu.exe`，核对该 Release 的 `SHA256SUMS`，然后在**管理员 PowerShell** 中进入 EXE 所在目录执行：
 
 ```powershell
 .\monitor-agent-x86_64-pc-windows-gnu.exe install
@@ -103,14 +110,20 @@ sh install-extra.sh --upgrade
 
 详情：[WINDOWS-EXTRA.md](WINDOWS-EXTRA.md)。
 
+<a name="release-policy"></a>
+
 ## 自动构建与版本规则
 
 | 构建流程 | 上游源码 | 本 Fork 发布名 | 触发/升级 |
 |---|---|---|---|
-| [Linux Extra Actions](https://github.com/xtch123/agent/actions/workflows/extra-linux.yml) | `monitor-probe/agent` 最新 Release tag | `extra-vX.Y.Z` | 每天检查，自动编译成功的平台 |
-| [Windows Actions](https://github.com/xtch123/agent/actions/workflows/extra-windows.yml) | 本仓库 `windows/` 的 Cargo.toml / 锁定源码 | `windows-vX.Y.Z` | PR 验证，main 更新后构建发布，定时补漏 |
+| [Linux Extra Actions](https://github.com/xtch123/agent/actions/workflows/extra-linux.yml) | `monitor-probe/agent` 最新 Release tag | `extra-vX.Y.Z[-security.N]` | 每天检查，自动编译成功的平台 |
+| [Windows Actions](https://github.com/xtch123/agent/actions/workflows/extra-windows.yml) | 本仓库 `windows/` 的 Cargo.toml / 锁定源码 | `windows-vX.Y.Z[-security.N]` | PR 验证，main 更新后构建发布，定时补漏 |
+| [安全审计](https://github.com/xtch123/agent/actions/workflows/audit.yml) | 主分支及实际已发布锁文件 | — | 每日及发布后审计 |
+| [CI](https://github.com/xtch123/agent/actions/workflows/ci.yml) | 本仓库源码 | — | 格式、Clippy、测试与 Hub 联调 |
 
 **两条发布线独立，但基础版本号必须对应官方上游 Release。** Linux 自动跟随官方 Release；Windows 审查并移植官方改动后更新 `windows/Cargo.toml` 与锁文件，并将 `windows/security-revision` 重置为新基础版本和 0。仅依赖安全修复时保留基础版本，递增 GitHub Release 后缀 `-security.N`（如 `.1`、`.2`）；不抢占未来官方版本号。本 Fork 的 GitHub **Latest 始终留给 `extra-v*` Linux Release**，以保证 Linux 安装器使用的 `releases/latest/download` 不会误下载 Windows 文件。
+
+安全修订不会改变 Agent 向 Hub 上报的基础版本，因此 Hub 显示 v1.3.0 不能证明已经安装安全修订；请通过实际下载的 Release、二进制 SHA256 和本机运行状态核实。
 
 注意：**GitHub Actions 自动构建发布 ≠ 各主机上的 Agent 自动升级**。各主机仍需按上述命令手动升级。Windows x64 移植版和额外 Linux 架构为**非官方、未签名构建**；CI 成功不代表所有真实机器均已验证通过。
 
