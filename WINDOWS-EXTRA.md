@@ -36,12 +36,12 @@
 - 仅升级锁定依赖：serde_json 1.0.157（RUSTSEC-2026-0649、0650）及 pin-project-lite 0.2.19；不改变 Hub 协议或服务配置。
 - 新增构建前依赖安全审计，保留既有格式、Clippy、GNU 编译和 Windows 原生测试。
 - Agent 上报版本仍为 v1.3.0；GitHub Release 后缀由 `windows/security-revision` 指定。后续安全修订递增 N，正式上游升级时将基础版本更新并重置 N=0。
-- 请以实际发布的 `windows-v1.3.0-security.1` 及校验和为准；旧版 EXE 不会自动升级。此前误命名的 `windows-v1.3.1` 在替代版本构建成功后归档为 `legacy-windows-v1.3.1`，保留原始文件，不再作为正常发布版本。
+- 请以实际发布的 `windows-v1.3.0-security.1` 及校验和为准；旧版 EXE 不会自动升级。此前误命名的 `windows-v1.3.1` 已归档为 [legacy-windows-v1.3.1](https://github.com/xtch123/agent/releases/tag/legacy-windows-v1.3.1)（Pre-release），原始文件不变，旧标签已删除，为未来官方 v1.3.1 留出命名空间。
 
 ## 安装 Windows 节点
 
 1. 在极简探针 Hub 后台创建一个节点，复制 Hub 的 HTTPS URL 和节点 Token。
-2. 前往 [全部 Releases](https://github.com/xtch123/agent/releases)，选择基础版本最高且安全修订号最大的正式 `windows-vX.Y.Z` 或 `windows-vX.Y.Z-security.N`，展开 Assets，下载 `monitor-agent-x86_64-pc-windows-gnu.exe` 和 `SHA256SUMS`。不要选 `extra-*` 或 `legacy-*`，也不要通过 `releases/latest` 下载 Windows。旧错误命名 v1.3.1 在归档完成前也不应作为正式新版。
+2. 前往 [全部 Releases](https://github.com/xtch123/agent/releases)，选择基础版本最高且安全修订号最大的正式 `windows-vX.Y.Z` 或 `windows-vX.Y.Z-security.N`，展开 Assets，下载 `monitor-agent-x86_64-pc-windows-gnu.exe` 和 `SHA256SUMS`。不要选 `extra-*` 或 `legacy-*`，也不要通过 `releases/latest` 下载 Windows。归档版本只供历史追溯，不用于新部署。
 3. 检查 SHA256（在 PowerShell 中执行 `Get-FileHash .\monitor-agent-x86_64-pc-windows-gnu.exe -Algorithm SHA256`，与 SHA256SUMS 中对应文件的值比较）。
 4. **以管理员身份**启动 PowerShell，进入下载目录后运行：
 

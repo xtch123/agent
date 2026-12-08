@@ -70,26 +70,12 @@ jobs:
               exit 1
             fi
           else
-            # Release ID 472385883 is the known incorrectly numbered historical build.
-            # Do not exclude the tag name globally: a future real v1.3.1 must be audited.
+            # Select the newest stable Windows release, excluding prereleases and legacy tags.
             gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -s 'add' > releases.json
-            release="$(jq '[.[] | select(.id != 472385883) | {tagName: .tag_name, isDraft: .draft, isPrerelease: .prerelease}]' releases.json | python3 scripts/release-version.py latest-windows)"
+            release="$(jq '[.[] | {tagName: .tag_name, isDraft: .draft, isPrerelease: .prerelease}]' releases.json | python3 scripts/release-version.py latest-windows)"
             test -n "$release"
             git show "$release:windows/Cargo.lock" > release.lock
           fi
           test -s release.lock
           echo "Auditing published $COMPONENT release $release" >> "$GITHUB_STEP_SUMMARY"
       - run: cargo audit --file release.lock
-      - name: Audit the misnumbered historical Windows build while still publicly active
-        if: matrix.component == 'windows'
-        shell: bash
-        run: |
-          set -euo pipefail
-          legacy="$(jq -r '.[] | select(.id == 472385883 and .draft == false and .prerelease == false) | .tag_name' releases.json)"
-          if [[ -n "$legacy" ]]; then
-            test "$legacy" = windows-v1.3.1
-            test "$(git rev-parse "$legacy^{commit}")" = 177cb12a615492bf0425b37a94227af32ed977c8
-            git show "$legacy:windows/Cargo.lock" > legacy.lock
-            cargo audit --file legacy.lock
-            echo "Also audited still-active legacy release $legacy" >> "$GITHUB_STEP_SUMMARY"
-          fi

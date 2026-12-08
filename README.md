@@ -24,7 +24,7 @@
 
 > Windows 和 Linux 共用 Release 列表。仓库的 Latest 始终指向 Linux，不适用于 Windows；Windows 请选择基础版本最高、同基础版本安全修订号最大的正式 windows-v*，不要选择 legacy-* 归档。GitHub 的 releases?q=... 不作为下载入口。已安装版本请在对应主机或 Hub 查看。
 
-**安全修订（2026-12-07）：** serde_json 升级至 1.0.157，修复 RUSTSEC-2026-0649、0650；同时更新已撤回的 pin-project-lite。Windows 与额外 Linux 分别使用 `windows-v1.3.0-security.1`、`extra-v1.3.0-security.1`，Agent 上报仍为 v1.3.0。替代 Windows 版本已发布；先前误命名的 Windows v1.3.1 不作为正式版本，其归档尚待完成。此处的固定安全修订链接是已验证的历史下载入口，未来升级请查看全部版本。以实际 Release 构建结果为准，官方 Linux 节点仍由官方升级流程负责。
+**安全修订（2026-12-07）：** serde_json 升级至 1.0.157，修复 RUSTSEC-2026-0649、0650；同时更新已撤回的 pin-project-lite。Windows 与额外 Linux 分别使用 `windows-v1.3.0-security.1`、`extra-v1.3.0-security.1`，Agent 上报仍为 v1.3.0。替代 Windows 版本已发布；先前误命名的 Windows v1.3.1 已归档为 [legacy-windows-v1.3.1](https://github.com/xtch123/agent/releases/tag/legacy-windows-v1.3.1)（Pre-release），保留原始产物，旧标签已释放，未来官方正式 v1.3.1 可正常发布。此处的固定安全修订链接是已验证的历史下载入口，未来升级请查看全部版本。以实际 Release 构建结果为准，官方 Linux 节点仍由官方升级流程负责。
 
 **v1.3.0 系列：** Windows 移植已改为在本仓库独立维护，包含 CPU/Load 两位小数、capabilities/sticky 上报优化（需要支持该能力的 Hub，例如 1.6.0），未声明能力的旧 Hub 仍接收完整报告。Windows 发布须通过 GNU 构建、Clippy、原生测试及产物上传下载校验，实际服务兼容性仍需实机验证。
 
