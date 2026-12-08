@@ -211,7 +211,8 @@ jobs:
           test -s dist/monitor-agent-armv7-unknown-linux-musleabihf
           # A security rebuild must not drop architectures available in the old release.
           if [[ "$RELEASE" != "extra-$TAG" ]]; then
-            previous="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,isDraft,isPrerelease --jq '.[] | select(.isDraft == false and .isPrerelease == false) | .tagName' | grep -E "^extra-${TAG//./[.]}(-security[.][1-9][0-9]*)?$" | sort -V || true)"
+            published="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,isDraft,isPrerelease --jq '.[] | select(.isDraft == false and .isPrerelease == false) | .tagName')"
+            previous="$(printf '%s\n' "$published" | awk -v base="extra-$TAG" '$0 == base || (index($0, base "-security.") == 1 && substr($0, length(base)+11) ~ /^[1-9][0-9]*$/)' | sort -V)"
             while IFS= read -r old; do
               [[ -n "$old" && "$old" != "$RELEASE" ]] || continue
               names="$(gh release view "$old" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
