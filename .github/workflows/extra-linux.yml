@@ -162,12 +162,30 @@ jobs:
           REQUIRED: ${{ matrix.required }}
         shell: bash
         run: |
-          set -uo pipefail
+          set -euo pipefail
           mkdir -p dist
+          # The upstream rust-toolchain.toml can select a different toolchain
+          # from the one preinstalled in this cross-compilation image.
+          # Resolve it inside the checked-out source directory and install
+          # rust-std for that exact toolchain before invoking Cargo.
           if docker run --rm \
+              -e TARGET \
               -v "$PWD:/home/rust/src" -w /home/rust/src \
               "ghcr.io/rust-cross/rust-musl-cross:$IMAGE" \
-              cargo build --release --locked --target "$TARGET"; then
+              sh -ec '
+                rustc --version
+                rustup show active-toolchain
+                libdir="$(rustc --print target-libdir --target "$TARGET")"
+                set -- "$libdir"/libcore-*.rlib
+                if [ ! -f "$1" ]; then
+                  rustup target add "$TARGET"
+                fi
+                libdir="$(rustc --print target-libdir --target "$TARGET")"
+                set -- "$libdir"/libcore-*.rlib
+                test -f "$1"
+                echo "Rust standard library verified for $TARGET"
+                cargo build --release --locked --target "$TARGET"
+              '; then
             cp "target/$TARGET/release/monitor-agent" "dist/monitor-agent-$TARGET"
             chmod 755 "dist/monitor-agent-$TARGET"
             echo "ok=true" >> "$GITHUB_OUTPUT"
