@@ -1,0 +1,167 @@
+name: Experimental i586 OpenSSL
+
+# Research only: never publishes to Releases or modifies upstream source in git.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/experimental-i586.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: experimental-i586
+  cancel-in-progress: true
+
+env:
+  TAG: v1.3.1
+  TARGET: i586-unknown-linux-musl
+
+jobs:
+  experiment:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: monitor-probe/agent
+          ref: v1.3.1
+          persist-credentials: false
+      - name: Prepare isolated OpenSSL provider candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          manifest = Path("Cargo.toml")
+          src = Path("src/main.rs")
+          text = manifest.read_text()
+          old = 'rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }'
+          new = 'rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }\nrustls_openssl = { package = "rustls-openssl", version = "=0.4.2", default-features = false, features = ["tls12", "vendored"] }'
+          assert text.count(old) == 1
+          manifest.write_text(text.replace(old, new))
+          text = src.read_text()
+          marker = 'async fn main() -> Result<()> {\n'
+          assert text.count(marker) == 1
+          src.write_text(text.replace(marker, marker + '    rustls_openssl::default_provider().install_default().map_err(|_| anyhow::anyhow!("TLS crypto provider already installed"))?;\n'))
+          PY
+          mkdir -p examples
+          cat > examples/legacy_tls_probe.rs <<'RS'
+          use std::{error::Error, net::TcpStream, sync::Arc, time::Duration};
+          use rustls::{ClientConfig, ClientConnection, RootCertStore, pki_types::{CertificateDer, ServerName}};
+
+          fn main() -> Result<(), Box<dyn Error>> {
+              rustls_openssl::default_provider().install_default().map_err(|_| "provider already installed")?;
+              let ca = std::fs::read("root.der")?;
+              let mut roots = RootCertStore::empty();
+              roots.add(CertificateDer::from(ca))?;
+              let config = Arc::new(ClientConfig::builder().with_root_certificates(roots).with_no_client_auth());
+              for (host, valid) in [("localhost", true), ("wrong.invalid", false)] {
+                  let mut conn = ClientConnection::new(config.clone(), ServerName::try_from(host)?)?;
+                  let mut sock = TcpStream::connect("127.0.0.1:18443")?;
+                  sock.set_read_timeout(Some(Duration::from_secs(10)))?;
+                  sock.set_write_timeout(Some(Duration::from_secs(10)))?;
+                  let result = (|| -> std::io::Result<()> {
+                      while conn.is_handshaking() {
+                          conn.complete_io(&mut sock)?;
+                      }
+                      Ok(())
+                  })();
+                  if valid {
+                      result?;
+                      println!("Trusted certificate accepted");
+                  } else {
+                      let err = result.expect_err("wrong hostname was accepted");
+                      match err.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>()) {
+                          Some(rustls::Error::InvalidCertificate(_)) => println!("Wrong hostname rejected"),
+                          _ => return Err(err.into()),
+                      }
+                  }
+              }
+              Ok(())
+          }
+          RS
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Resolve candidate dependency graph and audit before compiling
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo tree --target "$TARGET" > candidate-dependencies.txt
+          cargo tree --locked --target "$TARGET" -e normal > runtime-dependencies.txt
+          if grep -Eq '(^|[[:space:]])ring v[0-9]' runtime-dependencies.txt; then
+            echo "::error::ring remains in the i586 runtime dependency graph"
+            exit 1
+          fi
+          cargo install --locked cargo-audit
+          cargo audit --file Cargo.lock
+          sha256sum Cargo.lock > candidate-lock.sha256
+      - name: Cross-compile Agent and TLS probe without SSE2
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm -e TARGET \
+            -e CFLAGS_i586_unknown_linux_musl="-march=pentium -mno-sse -mno-sse2" \
+            -v "$PWD:/home/rust/src" -w /home/rust/src \
+            ghcr.io/rust-cross/rust-musl-cross:i586-musl \
+            sh -ec '
+              rustc --version
+              rustup target add "$TARGET"
+              cargo build --release --locked --target "$TARGET" --bin monitor-agent --example legacy_tls_probe
+            '
+          sha256sum -c candidate-lock.sha256
+          mkdir -p dist
+          cp "target/$TARGET/release/monitor-agent" "dist/monitor-agent-$TARGET"
+          cp "target/$TARGET/release/examples/legacy_tls_probe" dist/
+          chmod 755 dist/monitor-agent-* dist/legacy_tls_probe
+          for binary in dist/monitor-agent-* dist/legacy_tls_probe; do
+            file "$binary"
+            readelf -h "$binary"
+            readelf -l "$binary" > elf-segments.txt
+            if grep -q INTERP elf-segments.txt; then
+              echo "::error::Expected static executable"
+              exit 1
+            fi
+          done
+      - name: Verify startup and TLS on emulated original Pentium
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y qemu-user openssl
+          status=0
+          output="$(timeout 30 qemu-i386 -cpu pentium "dist/monitor-agent-$TARGET" --help 2>&1)" || status=$?
+          printf '%s\n' "$output"
+          test "$status" -eq 2
+          printf '%s\n' "$output" | grep -Fx "monitor-agent ${TAG#v}"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+            -subj /CN=ExperimentalRoot -keyout root.key -out root.pem \
+            -addext basicConstraints=critical,CA:TRUE \
+            -addext keyUsage=critical,keyCertSign
+          openssl req -new -newkey rsa:2048 -nodes -subj /CN=localhost -keyout leaf.key -out leaf.csr
+          printf 'basicConstraints=critical,CA:FALSE\nsubjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\nkeyUsage=digitalSignature,keyEncipherment\n' > leaf.ext
+          openssl x509 -req -in leaf.csr -CA root.pem -CAkey root.key -CAcreateserial \
+            -days 1 -extfile leaf.ext -out leaf.pem
+          openssl x509 -in root.pem -outform DER -out root.der
+          for protocol in -tls1_2 -tls1_3; do
+            openssl s_server -accept 127.0.0.1:18443 -cert leaf.pem -key leaf.key "$protocol" -www > server.log 2>&1 &
+            server=$!
+            trap 'kill "$server" 2>/dev/null || true' EXIT
+            sleep 1
+            kill -0 "$server"
+            timeout 60 qemu-i386 -cpu pentium dist/legacy_tls_probe
+            kill "$server"
+            wait "$server" || true
+            trap - EXIT
+          done
+          (cd dist && sha256sum monitor-agent-* > SHA256SUMS)
+          cp Cargo.lock candidate-dependencies.txt runtime-dependencies.txt dist/
+          git diff -- Cargo.toml src/main.rs > dist/experimental-source.patch
+          cp examples/legacy_tls_probe.rs dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: experimental-i586-openssl-v1.3.1
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
