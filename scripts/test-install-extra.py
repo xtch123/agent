@@ -14,7 +14,7 @@ class TargetTests(unittest.TestCase):
             directory = Path(temp)
             for cmd, source in {
                 "uname": '#!/bin/sh\nprintf "%s\\n" "$TEST_MACHINE"\n',
-                "od": '#!/bin/sh\nprintf "%s\\n" "$TEST_ELF"\n',
+                "od": '#!/bin/sh\nfor arg do last=$arg; done\ncase "$last" in /proc/[0-9]*/exe) ;; *) exit 98 ;; esac\nprintf "%s\\n" "$TEST_ELF"\n',
                 "id": '#!/bin/sh\nexit 99\n',
                 "curl": '#!/bin/sh\nexit 99\n',
             }.items():
