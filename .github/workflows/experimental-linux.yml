@@ -20,7 +20,7 @@ permissions:
 
 concurrency:
   group: experimental-linux
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 env:
   TAG: ${{ inputs.tag || 'v1.3.1' }}
@@ -108,9 +108,12 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y qemu-user
-          output="$(timeout 30 "$QEMU" "dist/monitor-agent-$TARGET" --version)"
+          # Upstream emits version + usage on stderr and exits 2 for --help.
+          status=0
+          output="$(timeout 30 "$QEMU" "dist/monitor-agent-$TARGET" --help 2>&1)" || status=$?
           printf '%s\n' "$output"
-          printf '%s\n' "$output" | grep -F "${TAG#v}"
+          test "$status" -eq 2
+          printf '%s\n' "$output" | grep -Fx "monitor-agent ${TAG#v}"
           (cd dist && sha256sum monitor-agent-* > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
