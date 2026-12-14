@@ -83,7 +83,7 @@ jobs:
           # The image builds a matched nightly sysroot including CRT objects.
           # Do not let the upstream rust-toolchain.toml select a fresh sysroot.
           # Invoke the compiler directly as a container entrypoint, not a shell.
-          image="ghcr.io/rust-cross/rust-musl-cross@$DIGEST"
+          image="ghcr.io/rust-cross/rust-musl-cross@sha256:$DIGEST"
           docker pull "$image"
           docker image inspect "$image" --format '{{json .Config.Env}}'
           docker run --rm --entrypoint rustc "$image" +nightly --version --verbose
