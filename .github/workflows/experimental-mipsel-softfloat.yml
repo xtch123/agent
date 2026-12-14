@@ -66,7 +66,14 @@ jobs:
               println!("Rust-to-musl C floating-point ABI verified");
           }
           RS
-      - name: Build matching soft-float GCC and musl toolchain
+      - name: Restore verified C toolchain archive
+        id: toolchain-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: .toolchain-cache/musl-soft.tar.gz
+          key: mipsel-soft-gcc12.4-binutils2.44-musl1.2.5-33ed191-9eb9d3e-v1
+      - name: Build and verify matching soft-float GCC and musl toolchain
+        if: steps.toolchain-cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -106,13 +113,62 @@ jobs:
             | "$cc" -static -msoft-float -x c - -o /tmp/soft-probe
           readelf -A /tmp/soft-probe
           readelf -A /tmp/soft-probe | grep -Ei 'FP ABI:.*Soft float'
-          # Select the native external soft-float CRT; never reuse hard-float CRT.
+          # Store the verified C toolchain before attempting the Rust build.
+          mkdir -p /home/rust/src/.toolchain-cache
+          tar -C /opt -czf /home/rust/src/.toolchain-cache/musl-soft.tar.gz musl-soft
+          BASH
+      - name: Save verified C toolchain archive
+        if: steps.toolchain-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: .toolchain-cache/musl-soft.tar.gz
+          key: ${{ steps.toolchain-cache.outputs.cache-primary-key }}
+      - name: Rebuild Agent with matching soft-float unwind support
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker pull "$IMAGE"
+          docker run --rm -i --entrypoint /bin/bash \
+            -e TARGET \
+            -v "$PWD:/home/rust/src" -w /home/rust/src \
+            "$IMAGE" -s -e -u -o pipefail <<'BASH' 2>&1 | tee agent-build.log
+          tar -C /opt -xzf /home/rust/src/.toolchain-cache/musl-soft.tar.gz
+          prefix=/opt/musl-soft/bin/mipsel-linux-muslsf
+          cc="$prefix-gcc"
+          "$cc" --version
+          "$cc" -dM -E -x c /dev/null > /tmp/cc-macros
+          grep -q '__mips_soft_float' /tmp/cc-macros
+          if grep -q '__mips_hard_float' /tmp/cc-macros; then exit 1; fi
           libdir="$(rustc +nightly --print target-libdir --target "$TARGET")"
           if [ -d "$libdir/self-contained" ]; then
             mv "$libdir/self-contained" "$libdir/self-contained-hardfloat-unused"
           fi
+          # GCC's exception/unwind routines live in libgcc_eh.a, not just libgcc.a.
+          gcc_lib="$("$cc" -print-libgcc-file-name)"
+          gcc_eh="$("$cc" -print-file-name=libgcc_eh.a)"
+          test -f "$gcc_lib"
+          test -f "$gcc_eh"
           mkdir -p /opt/musl-soft/unwind
-          cp "$("$cc" -print-libgcc-file-name)" /opt/musl-soft/unwind/libunwind.a
+          unwind=/opt/musl-soft/unwind/libunwind.a
+          printf 'CREATE %s\nADDLIB %s\nADDLIB %s\nSAVE\nEND\n' "$unwind" "$gcc_lib" "$gcc_eh" | "$prefix-ar" -M
+          "$prefix-ranlib" "$unwind"
+          "$prefix-nm" --defined-only "$unwind" > /tmp/unwind-symbols.txt
+          for symbol in _Unwind_Backtrace _Unwind_GetIP _Unwind_GetCFA _Unwind_FindEnclosingFunction; do
+            grep -E "[[:space:]]$symbol$" /tmp/unwind-symbols.txt
+          done
+          # Test the archive with the same external static linker before Cargo.
+          cat > /tmp/unwind-probe.c <<'C'
+          #include <unwind.h>
+          static _Unwind_Reason_Code callback(struct _Unwind_Context *ctx, void *arg) {
+              volatile _Unwind_Ptr ip = _Unwind_GetIP(ctx);
+              volatile _Unwind_Word cfa = _Unwind_GetCFA(ctx);
+              (void)ip; (void)cfa; (void)arg;
+              return _URC_END_OF_STACK;
+          }
+          int main(void) { _Unwind_Backtrace(callback, 0); return 0; }
+          C
+          "$cc" -static -msoft-float /tmp/unwind-probe.c -L/opt/musl-soft/unwind -lunwind -o /tmp/unwind-probe
+          readelf -A /tmp/unwind-probe | grep -Ei 'FP ABI:.*Soft float'
           export PATH="/opt/musl-soft/bin:$PATH"
           export CC_mipsel_unknown_linux_musl="$cc"
           export AR_mipsel_unknown_linux_musl="$prefix-ar"
@@ -142,7 +198,7 @@ jobs:
               exit 1
             fi
           done
-          if grep -Eiq 'uses -m(hard|soft)-float.*uses -m(hard|soft)-float|linking.*(hard.float|soft.float).*mismatch' build.log; then
+          if grep -Eiq 'uses -m(hard|soft)-float.*uses -m(hard|soft)-float|linking.*(hard.float|soft.float).*mismatch' agent-build.log; then
             echo "::error::Mixed floating-point ABI"
             exit 1
           fi
@@ -174,6 +230,7 @@ jobs:
           name: diagnostics-mipsel-softfloat-v1.3.1
           path: |
             build.log
+            agent-build.log
             elf-attributes.txt
             elf-segments.txt
             elf-dynamic.txt
