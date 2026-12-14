@@ -1,0 +1,120 @@
+name: Experimental Linux architectures
+
+# Never publishes Releases. Tier-3 builds use an isolated, dated nightly
+# toolchain; the production release continues to use upstream's pinned Rust.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Official upstream release tag
+        required: true
+        default: v1.3.1
+        type: string
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/experimental-linux.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: experimental-linux
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag || 'v1.3.1' }}
+  NIGHTLY: nightly-2026-12-01
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Validate official tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+      - uses: actions/checkout@v7
+        with:
+          repository: monitor-probe/agent
+          ref: ${{ env.TAG }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Audit the unchanged upstream lockfile
+        run: |
+          cargo install --locked cargo-audit
+          cargo audit --file Cargo.lock
+
+  build:
+    needs: audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: mips-unknown-linux-musl, image: mips-musl, qemu: qemu-mips}
+          - {target: mipsel-unknown-linux-musl, image: mipsel-musl, qemu: qemu-mipsel}
+          - {target: mips64-unknown-linux-muslabi64, image: mips64-muslabi64, qemu: qemu-mips64}
+          - {target: mips64el-unknown-linux-muslabi64, image: mips64el-muslabi64, qemu: qemu-mips64el}
+          - {target: s390x-unknown-linux-musl, image: s390x-musl, qemu: qemu-s390x}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: monitor-probe/agent
+          ref: ${{ env.TAG }}
+          persist-credentials: false
+      - name: Verify upstream source version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
+          test "v$version" = "$TAG"
+          sha256sum Cargo.lock > upstream-lock.sha256
+      - name: Build Rust standard library and Agent from source
+        env:
+          TARGET: ${{ matrix.target }}
+          IMAGE: ${{ matrix.image }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm -e TARGET -e NIGHTLY \
+            -v "$PWD:/home/rust/src" -w /home/rust/src \
+            "ghcr.io/rust-cross/rust-musl-cross:$IMAGE" \
+            sh -ec '
+              rustup toolchain install "$NIGHTLY" --profile minimal --component rust-src
+              rustc +"$NIGHTLY" --version
+              rustc +"$NIGHTLY" --print target-list | grep -Fx "$TARGET"
+              cargo +"$NIGHTLY" build -Z build-std=std,panic_abort --release --locked --target "$TARGET"
+            '
+          sha256sum -c upstream-lock.sha256
+          mkdir -p dist
+          cp "target/$TARGET/release/monitor-agent" "dist/monitor-agent-$TARGET"
+          chmod 755 "dist/monitor-agent-$TARGET"
+          file "dist/monitor-agent-$TARGET"
+          readelf -h "dist/monitor-agent-$TARGET"
+          if readelf -l "dist/monitor-agent-$TARGET" | grep -q 'INTERP'; then
+            echo "::error::Expected a statically linked musl binary"
+            exit 1
+          fi
+      - name: Smoke test under QEMU
+        env:
+          TARGET: ${{ matrix.target }}
+          QEMU: ${{ matrix.qemu }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y qemu-user
+          output="$(timeout 30 "$QEMU" "dist/monitor-agent-$TARGET" --version)"
+          printf '%s\n' "$output"
+          printf '%s\n' "$output" | grep -F "${TAG#v}"
+          (cd dist && sha256sum monitor-agent-* > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: experimental-${{ env.TAG }}-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
