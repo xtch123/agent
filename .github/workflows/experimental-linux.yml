@@ -1,7 +1,7 @@
 name: Experimental Linux architectures
 
-# Never publishes Releases. Tier-3 builds use an isolated, dated nightly
-# toolchain; the production release continues to use upstream's pinned Rust.
+# Never publishes Releases. Tier-3 builds use the image's bundled nightly
+# sysroot, pinned by digest; production continues to use upstream's pinned Rust.
 on:
   workflow_dispatch:
     inputs:
@@ -24,7 +24,6 @@ concurrency:
 
 env:
   TAG: ${{ inputs.tag || 'v1.3.1' }}
-  NIGHTLY: nightly-2026-12-01
 
 jobs:
   audit:
@@ -55,11 +54,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {target: mips-unknown-linux-musl, image: mips-musl, qemu: qemu-mips}
-          - {target: mipsel-unknown-linux-musl, image: mipsel-musl, qemu: qemu-mipsel}
-          - {target: mips64-unknown-linux-muslabi64, image: mips64-muslabi64, qemu: qemu-mips64}
-          - {target: mips64el-unknown-linux-muslabi64, image: mips64el-muslabi64, qemu: qemu-mips64el}
-          - {target: s390x-unknown-linux-musl, image: s390x-musl, qemu: qemu-s390x}
+          - {target: mips-unknown-linux-musl, image: mips-musl, digest: 'e40f7f09db944dc0a80faa2219fbd3cbf6c3f7eb277d8f61295cac621d964bdd', qemu: qemu-mips}
+          - {target: mipsel-unknown-linux-musl, image: mipsel-musl, digest: '9eb9d3e198473a405cfd287c22927bfa49d897a4e7abba9bbeb5a660b8bd3c83', qemu: qemu-mipsel}
+          - {target: mips64-unknown-linux-muslabi64, image: mips64-muslabi64, digest: '67cf8bd4b145e19df572d0b8c7ad42fbec8548ef72939f199c3eaf0fc90cab05', qemu: qemu-mips64}
+          - {target: mips64el-unknown-linux-muslabi64, image: mips64el-muslabi64, digest: 'cf645ff0c28396a303d854da7d3ae9fa5d4404aca0ca28fc39d38e6910977d50', qemu: qemu-mips64el}
+          - {target: s390x-unknown-linux-musl, image: s390x-musl, digest: '42e45023466a2b7c107041fdba70f1d7982c9c6ff2a4467ca9f2a3d8d489ce48', qemu: qemu-s390x}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -73,46 +72,27 @@ jobs:
           version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
           test "v$version" = "$TAG"
           sha256sum Cargo.lock > upstream-lock.sha256
-      - name: Build Rust standard library and Agent from source
+      - name: Build with image-native nightly sysroot
         env:
           TARGET: ${{ matrix.target }}
           IMAGE: ${{ matrix.image }}
+          DIGEST: ${{ matrix.digest }}
         shell: bash
         run: |
           set -euo pipefail
-          docker run --rm -e TARGET -e NIGHTLY \
+          # The image builds a matched nightly sysroot including CRT objects.
+          # Do not let the upstream rust-toolchain.toml select a fresh sysroot.
+          # Invoke the compiler directly as a container entrypoint, not a shell.
+          image="ghcr.io/rust-cross/rust-musl-cross@$DIGEST"
+          docker pull "$image"
+          docker image inspect "$image" --format '{{json .Config.Env}}'
+          docker run --rm --entrypoint rustc "$image" +nightly --version --verbose
+          docker run --rm --entrypoint rustc "$image" +nightly --print target-libdir --target "$TARGET"
+          docker run --rm --entrypoint cargo \
+            -e RUSTUP_TOOLCHAIN=nightly \
+            -e RUSTFLAGS="-C target-feature=+crt-static" \
             -v "$PWD:/home/rust/src" -w /home/rust/src \
-            "ghcr.io/rust-cross/rust-musl-cross:$IMAGE" \
-            sh -ec '
-              rustup toolchain install "$NIGHTLY" --profile minimal --component rust-src
-              rustc +"$NIGHTLY" --version
-              rustc +"$NIGHTLY" --print target-list | grep -Fx "$TARGET"
-              # build-std supplies Rust libraries, not musl/GCC startup objects.
-              # Use the image's native cross-GCC sysroot for CRT and libc.
-              # The image toolchain can live outside the non-login shell PATH.
-              export PATH="/usr/local/musl/bin:$PATH"
-              cc="$(command -v "$TARGET-gcc" || true)"
-              if [ -z "$cc" ]; then
-                cc="$(find /usr/local /opt -name "$TARGET-gcc" -print -quit 2>/dev/null || true)"
-              fi
-              if [ -z "$cc" ] || [ ! -x "$cc" ]; then
-                printf "Cross compiler missing for %s; PATH=%s\n" "$TARGET" "$PATH" >&2
-                ls -la /usr/local/musl/bin/ >&2 || true
-                exit 1
-              fi
-              export PATH="$(dirname "$cc"):$PATH"
-              printf "Cross compiler: %s\n" "$cc"
-              "$cc" -print-sysroot
-              for obj in crt1.o crti.o crtbegin.o crtend.o crtn.o libc.a; do
-                p="$("$cc" -print-file-name="$obj")"
-                printf "%s: %s\n" "$obj" "$p"
-                test -f "$p"
-              done
-              # Verify the external C toolchain can really link a static executable.
-              printf "int main(void) { return 0; }\n" | "$cc" -static -x c - -o /tmp/crt-probe
-              export RUSTFLAGS="-C linker=$cc -C link-self-contained=no -C target-feature=+crt-static"
-              cargo +"$NIGHTLY" build -Z build-std=std,panic_abort --release --locked --target "$TARGET"
-            '
+            "$image" +nightly build --release --locked --target "$TARGET"
           sha256sum -c upstream-lock.sha256
           mkdir -p dist
           cp "target/$TARGET/release/monitor-agent" "dist/monitor-agent-$TARGET"
