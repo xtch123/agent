@@ -1,0 +1,177 @@
+name: Experimental MIPSEL soft-float
+
+# Separate from production and the existing tier-3 matrix.
+# Uses a genuine soft-float musl C toolchain, not a suppressed linker warning.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/experimental-mipsel-softfloat.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: experimental-mipsel-softfloat
+  cancel-in-progress: true
+
+env:
+  TAG: v1.3.1
+  TARGET: mipsel-unknown-linux-musl
+  IMAGE: ghcr.io/rust-cross/rust-musl-cross@sha256:9eb9d3e198473a405cfd287c22927bfa49d897a4e7abba9bbeb5a660b8bd3c83
+  MUSL_CROSS_MAKE_REV: 33ed1915d66485ac9a5efd5995410bca6cd8ff26
+
+jobs:
+  experiment:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: monitor-probe/agent
+          ref: v1.3.1
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Audit unchanged upstream lockfile
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo install --locked cargo-audit
+          cargo audit --file Cargo.lock
+          sha256sum Cargo.lock > upstream-lock.sha256
+      - name: Add Rust-to-C floating-point ABI probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p examples
+          cat > examples/legacy_float_probe.rs <<'RS'
+          use std::ffi::{c_char, c_double};
+          use std::hint::black_box;
+          unsafe extern "C" {
+              fn strtod(nptr: *const c_char, endptr: *mut *mut c_char) -> c_double;
+              fn modf(x: c_double, iptr: *mut c_double) -> c_double;
+          }
+          fn main() {
+              let input = black_box(b"123.625\0");
+              let mut end = std::ptr::null_mut();
+              let number = unsafe { strtod(input.as_ptr().cast(), &mut end) };
+              assert!(!end.is_null());
+              assert_eq!(unsafe { *end }, 0);
+              assert_eq!(number, 123.625);
+              let mut integer = 0.0;
+              let fraction = unsafe { modf(black_box(number), &mut integer) };
+              assert_eq!(integer, 123.0);
+              assert_eq!(fraction, 0.625);
+              println!("Rust-to-musl C floating-point ABI verified");
+          }
+          RS
+      - name: Build matching soft-float GCC and musl toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker pull "$IMAGE"
+          docker run --rm -i --entrypoint /bin/bash \
+            -e TARGET -e MUSL_CROSS_MAKE_REV \
+            -v "$PWD:/home/rust/src" -w /home/rust/src \
+            "$IMAGE" -s -e -u -o pipefail <<'BASH' 2>&1 | tee build.log
+          # Build the C sysroot inside the same image to avoid host glibc drift.
+          git init /tmp/musl-cross-make
+          git -C /tmp/musl-cross-make remote add origin https://github.com/richfelker/musl-cross-make.git
+          git -C /tmp/musl-cross-make fetch --depth 1 origin "$MUSL_CROSS_MAKE_REV"
+          git -C /tmp/musl-cross-make checkout --detach FETCH_HEAD
+          test "$(git -C /tmp/musl-cross-make rev-parse HEAD)" = "$MUSL_CROSS_MAKE_REV"
+          cat > /tmp/musl-cross-make/config.mak <<'MAKE'
+          TARGET = mipsel-linux-muslsf
+          OUTPUT = /opt/musl-soft
+          GCC_VER = 12.4.0
+          MUSL_VER = 1.2.5
+          BINUTILS_VER = 2.44
+          COMMON_CONFIG += --disable-nls
+          GCC_CONFIG += --enable-languages=c --disable-libquadmath --disable-decimal-float --disable-multilib
+          MAKE
+          make -C /tmp/musl-cross-make -j2
+          make -C /tmp/musl-cross-make install
+          prefix=/opt/musl-soft/bin/mipsel-linux-muslsf
+          cc="$prefix-gcc"
+          "$cc" --version
+          "$cc" -dM -E -x c /dev/null > /tmp/cc-macros
+          grep -q '__mips_soft_float' /tmp/cc-macros
+          if grep -q '__mips_hard_float' /tmp/cc-macros; then exit 1; fi
+          printf 'double f(double x) { return x + 1.0; }\nint main(void) { return f(2.0) != 3.0; }\n' \
+            | "$cc" -static -msoft-float -x c - -o /tmp/soft-probe
+          readelf -A /tmp/soft-probe
+          readelf -A /tmp/soft-probe | grep -Ei 'FP ABI:.*Soft float'
+          # Select the native external soft-float CRT; never reuse hard-float CRT.
+          libdir="$(rustc +nightly --print target-libdir --target "$TARGET")"
+          if [ -d "$libdir/self-contained" ]; then
+            mv "$libdir/self-contained" "$libdir/self-contained-hardfloat-unused"
+          fi
+          mkdir -p /opt/musl-soft/unwind
+          cp "$("$cc" -print-libgcc-file-name)" /opt/musl-soft/unwind/libunwind.a
+          export PATH="/opt/musl-soft/bin:$PATH"
+          export CC_mipsel_unknown_linux_musl="$cc"
+          export AR_mipsel_unknown_linux_musl="$prefix-ar"
+          export CFLAGS_mipsel_unknown_linux_musl="-msoft-float"
+          export TARGET_CC="$cc"
+          export TARGET_AR="$prefix-ar"
+          export TARGET_RANLIB="$prefix-ranlib"
+          export CARGO_TARGET_MIPSEL_UNKNOWN_LINUX_MUSL_LINKER="$cc"
+          export RUSTFLAGS="-C linker=$cc -C link-self-contained=no -C target-feature=+crt-static -L native=/opt/musl-soft/unwind -C link-arg=-Wl,--fatal-warnings"
+          rustc +nightly --version --verbose
+          rustc +nightly --print cfg --target "$TARGET"
+          cargo +nightly build -Z cargo-lints -Z build-std=std,panic_abort \
+            --release --locked --target "$TARGET" --bin monitor-agent --example legacy_float_probe
+          BASH
+          sha256sum -c upstream-lock.sha256
+          mkdir -p dist
+          cp "target/$TARGET/release/monitor-agent" "dist/monitor-agent-$TARGET"
+          cp "target/$TARGET/release/examples/legacy_float_probe" dist/
+          chmod 755 dist/monitor-agent-* dist/legacy_float_probe
+          for binary in dist/monitor-agent-* dist/legacy_float_probe; do
+            readelf -A "$binary" | tee -a elf-attributes.txt
+            readelf -A "$binary" | grep -Ei 'FP ABI:.*Soft float'
+            readelf -l "$binary" > elf-segments.txt
+            readelf -d "$binary" > elf-dynamic.txt
+            if grep -q 'INTERP' elf-segments.txt || grep -q '(NEEDED)' elf-dynamic.txt; then
+              echo "::error::Expected a static musl executable"
+              exit 1
+            fi
+          done
+          if grep -Eiq 'uses -m(hard|soft)-float.*uses -m(hard|soft)-float|linking.*(hard.float|soft.float).*mismatch' build.log; then
+            echo "::error::Mixed floating-point ABI"
+            exit 1
+          fi
+      - name: Verify agent and C ABI on a MIPS CPU without FPU
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y qemu-user
+          qemu-mipsel -cpu help
+          timeout 30 qemu-mipsel -cpu 24Kc dist/legacy_float_probe
+          status=0
+          output="$(timeout 30 qemu-mipsel -cpu 24Kc "dist/monitor-agent-$TARGET" --help 2>&1)" || status=$?
+          printf '%s\n' "$output"
+          test "$status" -eq 2
+          printf '%s\n' "$output" | grep -Fx "monitor-agent ${TAG#v}"
+          (cd dist && sha256sum monitor-agent-* legacy_float_probe > SHA256SUMS)
+          cp Cargo.lock examples/legacy_float_probe.rs elf-attributes.txt dist/
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: experimental-mipsel-softfloat-v1.3.1
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Preserve failure diagnostics only
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: diagnostics-mipsel-softfloat-v1.3.1
+          path: |
+            build.log
+            elf-attributes.txt
+            elf-segments.txt
+            elf-dynamic.txt
+          if-no-files-found: ignore
+          retention-days: 7
