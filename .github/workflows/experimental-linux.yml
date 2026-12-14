@@ -99,17 +99,23 @@ jobs:
             -e RUSTUP_TOOLCHAIN=nightly \
             -e RUSTFLAGS="-C target-feature=+crt-static" \
             -v "$PWD:/home/rust/src" -w /home/rust/src \
-            "$image" +nightly build -Z build-std=std,panic_abort --release --locked --target "$TARGET"
+            "${image}" +nightly build -Z cargo-lints -Z build-std=std,panic_abort --release --locked --target "$TARGET" 2>&1 | tee build.log
           sha256sum -c upstream-lock.sha256
           mkdir -p dist
           cp "target/$TARGET/release/monitor-agent" "dist/monitor-agent-$TARGET"
           chmod 755 "dist/monitor-agent-$TARGET"
           file "dist/monitor-agent-$TARGET"
           readelf -h "dist/monitor-agent-$TARGET"
+          readelf -A "dist/monitor-agent-$TARGET" > elf-attributes.txt
+          cat elf-attributes.txt
           readelf -l "dist/monitor-agent-$TARGET" > elf-segments.txt
           readelf -d "dist/monitor-agent-$TARGET" > elf-dynamic.txt
           if grep -q 'INTERP' elf-segments.txt || grep -q '(NEEDED)' elf-dynamic.txt; then
             echo "::error::Expected a statically linked musl binary"
+            exit 1
+          fi
+          if grep -Eq 'uses -m(hard|soft)-float.*uses -m(hard|soft)-float|linking.*(hard.float|soft.float).*mismatch' build.log; then
+            echo "::error::Floating-point ABI mismatch; do not distribute this binary"
             exit 1
           fi
       - name: Smoke test under QEMU
@@ -128,9 +134,21 @@ jobs:
           test "$status" -eq 2
           printf '%s\n' "$output" | grep -Fx "monitor-agent ${TAG#v}"
           (cd dist && sha256sum monitor-agent-* > SHA256SUMS)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: experimental-${{ env.TAG }}-${{ matrix.target }}
           path: dist/
           if-no-files-found: error
+          retention-days: 7
+      - name: Preserve failure diagnostics only
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: diagnostics-${{ env.TAG }}-${{ matrix.target }}
+          path: |
+            build.log
+            elf-attributes.txt
+            elf-segments.txt
+            elf-dynamic.txt
+          if-no-files-found: ignore
           retention-days: 7
