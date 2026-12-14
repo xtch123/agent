@@ -169,6 +169,14 @@ jobs:
                 set -- "$libdir"/libcore-*.rlib
                 test -f "$1"
                 echo "Rust standard library verified for $TARGET"
+                # Some musl targets default to dynamically linked CRT.
+                # Keep any image-provided flags and explicitly require static CRT.
+                case "$TARGET" in
+                  riscv64gc-*|loongarch64-*|powerpc64-*)
+                    export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static"
+                    echo "Static CRT required for $TARGET"
+                    ;;
+                esac
                 cargo build --release --locked --target "$TARGET"
               '; then
             cp "target/$TARGET/release/monitor-agent" "dist/monitor-agent-$TARGET"
@@ -189,9 +197,20 @@ jobs:
         run: |
           set -euo pipefail
           binary="dist/monitor-agent-$TARGET"
-          readelf -l "$binary" > elf-segments.txt
-          readelf -d "$binary" > elf-dynamic.txt
-          if grep -q INTERP elf-segments.txt || grep -q '(NEEDED)' elf-dynamic.txt; then exit 1; fi
+          echo "Inspecting $TARGET ELF"
+          file "$binary"
+          readelf -h "$binary"
+          readelf -l "$binary" | tee elf-segments.txt
+          readelf -d "$binary" | tee elf-dynamic.txt
+          if grep -q INTERP elf-segments.txt; then
+            echo "::error::ELF has a runtime interpreter: $TARGET"
+            exit 1
+          fi
+          if grep -q '(NEEDED)' elf-dynamic.txt; then
+            echo "::error::ELF has shared-library dependencies: $TARGET"
+            exit 1
+          fi
+          echo "Static ELF checks passed for $TARGET"
           case "$TARGET" in
             arm*) qemu=qemu-arm ;;
             i686*) qemu=qemu-i386 ;;
@@ -206,8 +225,20 @@ jobs:
           status=0
           output="$(timeout 30 "$qemu" "$binary" --help 2>&1)" || status=$?
           printf '%s\n' "$output"
+          printf 'QEMU exit status: %s\n' "$status"
           test "$status" -eq 2
           printf '%s\n' "$output" | grep -Fx "monitor-agent ${TAG#v}"
+
+      - name: Preserve baseline ELF failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: diagnostics-baseline-${{ matrix.target }}
+          path: |
+            elf-segments.txt
+            elf-dynamic.txt
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload successful build
         if: steps.compile.outputs.ok == 'true'
