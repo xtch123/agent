@@ -3,9 +3,9 @@ name: audit
 on:
   push:
     branches: [main]
-    paths: ["Cargo.lock", "Cargo.toml", "windows/Cargo.lock", "windows/Cargo.toml", "security/**", "windows/security-revision", "scripts/release-version.py", "scripts/test-release-version.py", ".github/workflows/audit.yml"]
+    paths: ["Cargo.lock", "Cargo.toml", "windows/Cargo.lock", "windows/Cargo.toml", "security/**", "compat/**", "release/**", "windows/security-revision", "scripts/release-version.py", "scripts/test-release-version.py", ".github/workflows/audit.yml"]
   pull_request:
-    paths: ["Cargo.lock", "Cargo.toml", "windows/Cargo.lock", "windows/Cargo.toml", "security/**", "windows/security-revision", "scripts/release-version.py", "scripts/test-release-version.py", ".github/workflows/audit.yml"]
+    paths: ["Cargo.lock", "Cargo.toml", "windows/Cargo.lock", "windows/Cargo.toml", "security/**", "compat/**", "release/**", "windows/security-revision", "scripts/release-version.py", "scripts/test-release-version.py", ".github/workflows/audit.yml"]
   schedule:
     - cron: "17 3 * * *"
   workflow_dispatch:
@@ -60,13 +60,27 @@ jobs:
           set -euo pipefail
           if [[ "$COMPONENT" == linux ]]; then
             release="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)"
-            if [[ "$release" =~ ^extra-v[0-9]+\.[0-9]+\.[0-9]+-security\.[0-9]+$ ]]; then
-              git show "$release:security/$release/Cargo.lock" > release.lock
-            elif [[ "$release" =~ ^extra-(v[0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            # Compatibility-only suffix selects a new asset set, not a new upstream lock.
+            lock_tag="$release"
+            if [[ "$release" =~ ^(extra-v[0-9]+\.[0-9]+\.[0-9]+(-security\.[1-9][0-9]*)?)-compat\.[1-9][0-9]*$ ]]; then
+              lock_tag="${BASH_REMATCH[1]}"
+            fi
+            if [[ "$lock_tag" =~ ^extra-v[0-9]+\.[0-9]+\.[0-9]+-security\.[1-9][0-9]*$ ]]; then
+              git show "$release:security/$lock_tag/Cargo.lock" > release.lock
+            elif [[ "$lock_tag" =~ ^extra-(v[0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
               tag="${BASH_REMATCH[1]}"
               gh api "repos/monitor-probe/agent/contents/Cargo.lock?ref=$tag" --jq .content | base64 -d > release.lock
             else
               echo "::error::Unexpected Linux Latest tag: $release"
+              exit 1
+            fi
+            assets="$(gh release view "$release" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+            if grep -Fxq monitor-agent-i586-unknown-linux-musl <<< "$assets"; then
+              git show "$release:compat/i586/$lock_tag/Cargo.lock" > release-i586.lock
+              test -s release-i586.lock
+              cargo audit --file release-i586.lock
+            elif [[ "$release" != "$lock_tag" ]]; then
+              echo "::error::Compatibility release is missing i586 asset"
               exit 1
             fi
           else
