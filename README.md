@@ -116,14 +116,16 @@ sh install-extra.sh --upgrade
 
 | 构建流程 | 上游源码 | 本 Fork 发布名 | 触发/升级 |
 |---|---|---|---|
-| [Linux Extra Actions](https://github.com/xtch123/agent/actions/workflows/extra-linux.yml) | `monitor-probe/agent` 最新 Release tag | `extra-vX.Y.Z[-security.N]` | 每天检查，自动编译成功的平台 |
+| [Linux Extra Actions](https://github.com/xtch123/agent/actions/workflows/extra-linux.yml) | `monitor-probe/agent` 最新 Release tag | `extra-vX.Y.Z[-security.N]` | 每天检查，16 种架构及兼容性验收全部通过后才发布 |
 | [Windows Actions](https://github.com/xtch123/agent/actions/workflows/extra-windows.yml) | 本仓库 `windows/` 的 Cargo.toml / 锁定源码 | `windows-vX.Y.Z[-security.N]` | PR 验证，main 更新后构建发布，定时补漏 |
 | [安全审计](https://github.com/xtch123/agent/actions/workflows/audit.yml) | 主分支及实际已发布锁文件 | — | 每日及发布后审计 |
 | [CI](https://github.com/xtch123/agent/actions/workflows/ci.yml) | 本仓库源码 | — | 格式、Clippy、测试与 Hub 联调 |
 
 **两条发布线独立，但基础版本号必须对应官方上游 Release。** Linux 自动跟随官方 Release；Windows 审查并移植官方改动后更新 `windows/Cargo.toml` 与锁文件，并将 `windows/security-revision` 重置为新基础版本和 0。仅依赖安全修复时保留基础版本，递增 GitHub Release 后缀 `-security.N`（如 `.1`、`.2`）；不抢占未来官方版本号。本 Fork 的 GitHub **Latest 始终留给 `extra-v*` Linux Release**，以保证 Linux 安装器使用的 `releases/latest/download` 不会误下载 Windows 文件。
 
-安全修订不会改变 Agent 向 Hub 上报的基础版本，因此 Hub 显示 v1.3.0 不能证明已经安装安全修订；请通过实际下载的 Release、二进制 SHA256 和本机运行状态核实。
+Linux 仅构建/兼容性修订使用 `-compat.N`，例如 `extra-v1.3.1-compat.1`（不覆盖已有 10 架构版，也不冒充新的上游版本或安全修复）。新版本需审查 i586 专用依赖锁，所有 16 种架构须通过静态链接及 QEMU 启动等验证。正式包提供两份实际依赖锁、`BUILD-INFO` 与 `SHA256SUMS`；若依赖审计或任意架构失败，保留上一版 Latest，不发布不完整的包。具体兼容性与安装器说明见 [扩展版指南](README-EXTRA.md)。
+
+安全修订和兼容性修订均不会改变 Agent 向 Hub 上报的基础版本，因此 Hub 显示 v1.3.0 不能证明已经安装安全修订；请通过实际下载的 Release、二进制 SHA256 和本机运行状态核实。
 
 注意：**GitHub Actions 自动构建发布 ≠ 各主机上的 Agent 自动升级**。各主机仍需按上述命令手动升级。Windows x64 移植版和额外 Linux 架构为**非官方、未签名构建**；CI 成功不代表所有真实机器均已验证通过。
 
