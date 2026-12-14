@@ -21,6 +21,7 @@ INTERVAL=""
 TARGET=""
 UPGRADE=0
 INSECURE=0
+PRINT_TARGET=0
 
 usage() {
   cat <<'EOF'
@@ -31,6 +32,7 @@ Upgrade (reuse token and settings):
 Options:
   --repo OWNER/REPO  alternate GitHub Fork (default xtch123/agent)
   --target TRIPLE    override architecture auto detection
+  --print-target     print selected target without installing
   --insecure         allow http:// Hub (plaintext token)
 The upstream Linux x86_64/aarch64 Agent should use the official Hub installer.
 EOF
@@ -50,11 +52,64 @@ while [ "$#" -gt 0 ]; do
       esac
       shift 2 ;;
     --upgrade) UPGRADE=1; shift ;;
+    --print-target) PRINT_TARGET=1; shift ;;
     --insecure) INSECURE=1; shift ;;
     --help|-h) usage; exit 0 ;;
     *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
 done
+
+select_target() {
+  if [ -z "$TARGET" ]; then
+    case "$(uname -m)" in
+      armv7*|armv7l) TARGET=armv7-unknown-linux-musleabihf ;;
+      armv6*|armv6l) TARGET=arm-unknown-linux-musleabihf ;;
+      armv5*) TARGET=armv5te-unknown-linux-musleabi ;;
+      i386|i486) echo "i586 build requires at least a Pentium-class CPU" >&2; exit 2 ;;
+      i586) TARGET=i586-unknown-linux-musl ;;
+      i686) TARGET=i686-unknown-linux-musl ;;
+      riscv64) TARGET=riscv64gc-unknown-linux-musl ;;
+      loongarch64) TARGET=loongarch64-unknown-linux-musl ;;
+      ppc64le) TARGET=powerpc64le-unknown-linux-musl ;;
+      ppc64) TARGET=powerpc64-unknown-linux-musl ;;
+      mips*)
+        # uname can report mips for either endian and mips64 on 32-bit userlands.
+        # ELF EI_CLASS / EI_DATA of this shell identifies the actual userspace.
+        elf=$(od -An -tu1 -j 4 -N 2 "/proc/$$/exe" 2>/dev/null) || {
+          echo "Cannot detect MIPS userspace ELF; pass --target" >&2; exit 2;
+        }
+        set -- $elf
+        case "$*" in
+          '1 1') TARGET=mipsel-unknown-linux-musl ;;
+          '1 2') TARGET=mips-unknown-linux-musl ;;
+          '2 1') TARGET=mips64el-unknown-linux-muslabi64 ;;
+          '2 2') TARGET=mips64-unknown-linux-muslabi64 ;;
+          *) echo "Unknown MIPS ELF class/endianness; pass --target" >&2; exit 2 ;;
+        esac ;;
+      s390x) TARGET=s390x-unknown-linux-musl ;;
+      x86_64|aarch64|arm64) echo "Already officially supported; use Hub install.sh" >&2; exit 2 ;;
+      *) echo "Unknown architecture; pass --target if a build exists" >&2; exit 2 ;;
+    esac
+  fi
+  case "$TARGET" in
+    armv7-unknown-linux-musleabihf|armv7-unknown-linux-musleabi|\
+    arm-unknown-linux-musleabihf|arm-unknown-linux-musleabi|\
+    armv5te-unknown-linux-musleabi|i686-unknown-linux-musl|\
+    i586-unknown-linux-musl|riscv64gc-unknown-linux-musl|\
+    loongarch64-unknown-linux-musl|powerpc64le-unknown-linux-musl|\
+    powerpc64-unknown-linux-musl|mips-unknown-linux-musl|\
+    mipsel-unknown-linux-musl|mips64-unknown-linux-muslabi64|\
+    mips64el-unknown-linux-muslabi64|s390x-unknown-linux-musl) : ;;
+    *) echo "Not a listed extra build: $TARGET" >&2; exit 2 ;;
+  esac
+}
+
+if [ "$PRINT_TARGET" = 1 ]; then
+  [ "$UPGRADE" = 0 ] || { echo "--print-target cannot be combined with --upgrade" >&2; exit 2; }
+  select_target
+  printf '%s\n' "$TARGET"
+  exit 0
+fi
 
 [ "$(id -u)" = 0 ] || { echo "Run as root" >&2; exit 1; }
 case "$REPO" in
@@ -71,6 +126,8 @@ read_env() {
 }
 if [ "$UPGRADE" = 1 ]; then
   [ -f "$MARKER" ] || { echo "Refusing to replace an official/unknown Agent (marker missing)" >&2; exit 1; }
+  # Preserve explicit soft-float and other manual target choices on upgrade.
+  [ -n "$TARGET" ] || TARGET=$(cat "$MARKER")
   SERVER=$(read_env MONITOR_SERVER)
   TOKEN=$(read_env MONITOR_TOKEN)
   [ -n "$IFACE" ] || IFACE=$(read_env MONITOR_IFACE)
@@ -94,37 +151,7 @@ case "$INTERVAL" in ''|*[!0-9]*) echo "Bad interval" >&2; exit 2 ;; esac
 [ "$INTERVAL" -ge 1 ] && [ "$INTERVAL" -le 3600 ] || { echo "Interval must be 1..3600" >&2; exit 2; }
 case "$IFACE" in *[!A-Za-z0-9._,-]*) echo "Bad interface list" >&2; exit 2 ;; esac
 
-if [ -z "$TARGET" ]; then
-  case "$(uname -m)" in
-    armv7*|armv7l) TARGET=armv7-unknown-linux-musleabihf ;;
-    armv6*|armv6l) TARGET=arm-unknown-linux-musleabihf ;;
-    armv5*) TARGET=armv5te-unknown-linux-musleabi ;;
-    i386|i486|i586) TARGET=i586-unknown-linux-musl ;;
-    i686) TARGET=i686-unknown-linux-musl ;;
-    riscv64) TARGET=riscv64gc-unknown-linux-musl ;;
-    loongarch64) TARGET=loongarch64-unknown-linux-musl ;;
-    ppc64le) TARGET=powerpc64le-unknown-linux-musl ;;
-    ppc64) TARGET=powerpc64-unknown-linux-musl ;;
-    mips) TARGET=mips-unknown-linux-musl ;;
-    mipsel) TARGET=mipsel-unknown-linux-musl ;;
-    mips64) TARGET=mips64-unknown-linux-muslabi64 ;;
-    mips64el) TARGET=mips64el-unknown-linux-muslabi64 ;;
-    s390x) TARGET=s390x-unknown-linux-musl ;;
-    x86_64|aarch64|arm64) echo "Already officially supported; use Hub install.sh" >&2; exit 2 ;;
-    *) echo "Unknown architecture; pass --target if a build exists" >&2; exit 2 ;;
-  esac
-fi
-case "$TARGET" in
-  armv7-unknown-linux-musleabihf|armv7-unknown-linux-musleabi|\
-  arm-unknown-linux-musleabihf|arm-unknown-linux-musleabi|\
-  armv5te-unknown-linux-musleabi|i686-unknown-linux-musl|\
-  i586-unknown-linux-musl|riscv64gc-unknown-linux-musl|\
-  loongarch64-unknown-linux-musl|powerpc64le-unknown-linux-musl|\
-  powerpc64-unknown-linux-musl|mips-unknown-linux-musl|\
-  mipsel-unknown-linux-musl|mips64-unknown-linux-muslabi64|\
-  mips64el-unknown-linux-muslabi64|s390x-unknown-linux-musl) : ;;
-  *) echo "Not a listed extra build: $TARGET" >&2; exit 2 ;;
-esac
+select_target
 
 # Download and verify before stopping the current process.
 filename="monitor-agent-$TARGET"
@@ -139,8 +166,11 @@ curl -fLSs --retry 3 --connect-timeout 10 --max-time 240 \
   -o "$tmp/$filename" "$base/$filename"
 printf '%s  %s\n' "$expected" "$tmp/$filename" | sha256sum -c - >/dev/null
 chmod 755 "$tmp/$filename"
-("$tmp/$filename" --help 2>&1 || :) | grep -q 'monitor-agent' || {
-  echo "Binary not executable on this CPU/ABI" >&2
+status=0
+output=$("$tmp/$filename" --help 2>&1) || status=$?
+case "$status" in 0|2) : ;; *) echo "Binary startup failed (exit $status)" >&2; exit 1 ;; esac
+printf '%s\n' "$output" | grep -Eq '^monitor-agent [0-9]+\.[0-9]+\.[0-9]+([[:space:]]|$)' || {
+  echo "Binary not executable on this CPU/ABI or missing version banner" >&2
   exit 1
 }
 echo "Verified $filename"
@@ -168,6 +198,16 @@ fi
 
 install -d -m 0755 "$ROOT"
 install -m 0755 "$tmp/$filename" "$ROOT/.monitor-agent-new.$$"
+# Snapshot the previous installation before stopping it. The temporary
+# directory is private (mktemp -d); preserve owner and mode on rollback.
+if [ "$UPGRADE" = 1 ]; then
+  for entry in "$BIN" "$WRAPPER" "$ENVFILE" "$MARKER"; do
+    [ -f "$entry" ] || { echo "Incomplete previous installation: $entry" >&2; exit 1; }
+    cp -p "$entry" "$tmp/old-$(basename "$entry")"
+  done
+  if [ "$init" = systemd ] && [ -f "$UNIT" ]; then cp -p "$UNIT" "$tmp/old-unit"; fi
+  if [ "$init" = openrc ] && [ -f "$RC" ]; then cp -p "$RC" "$tmp/old-rc"; fi
+fi
 
 # Stop only our manual process, if a PID file identifies the monitor-agent executable.
 if [ "$init" = manual ] && [ -f "$PIDFILE" ]; then
@@ -180,7 +220,6 @@ if [ "$init" = manual ] && [ -f "$PIDFILE" ]; then
 fi
 if [ "$init" = systemd ]; then systemctl stop monitor-agent 2>/dev/null || :; fi
 if [ "$init" = openrc ]; then rc-service monitor-agent stop 2>/dev/null || :; fi
-[ ! -e "$BIN" ] || cp "$BIN" "$BIN.old"
 mv -f "$ROOT/.monitor-agent-new.$$" "$BIN"
 
 cat > "$WRAPPER" <<'EOF'
@@ -201,12 +240,18 @@ chmod 0755 "$WRAPPER"
     printf 'MONITOR_IFACE=%s\n' "$IFACE"
     printf 'MONITOR_INTERVAL=%s\n' "$INTERVAL"
     printf 'MONITOR_INSECURE=%s\n' "$INSECURE"
-  } > "$ENVFILE"
+  } > "$tmp/new-agent.env"
 )
 if [ "$init" != manual ]; then
-  chown root:monitor-agent "$ENVFILE"
-  chmod 0640 "$ENVFILE"
+  chown root:monitor-agent "$tmp/new-agent.env"
+  chmod 0640 "$tmp/new-agent.env"
+else
+  chown root:root "$tmp/new-agent.env"
+  chmod 0600 "$tmp/new-agent.env"
 fi
+# Copy via a private file in the destination directory for an atomic rename.
+cp -p "$tmp/new-agent.env" "$ROOT/.agent-env-new.$$"
+mv -f "$ROOT/.agent-env-new.$$" "$ENVFILE"
 printf '%s\n' "$TARGET" > "$MARKER"
 
 start_manual() {
@@ -217,12 +262,27 @@ start_manual() {
 }
 
 rollback() {
-  echo "Agent failed to start; restoring old binary if present" >&2
-  if [ -e "$BIN.old" ]; then
-    mv -f "$BIN.old" "$BIN"
-    if [ "$init" = systemd ]; then systemctl restart monitor-agent 2>/dev/null || :; fi
-    if [ "$init" = openrc ]; then rc-service monitor-agent restart 2>/dev/null || :; fi
-    if [ "$init" = manual ]; then start_manual || :; fi
+  echo "Agent failed to start; restoring previous installation if present" >&2
+  if [ "$UPGRADE" = 1 ]; then
+    if [ "$init" = systemd ]; then systemctl stop monitor-agent 2>/dev/null || :; fi
+    if [ "$init" = openrc ]; then rc-service monitor-agent stop 2>/dev/null || :; fi
+    # Restore binary, wrapper, credentials/settings and architecture marker
+    # together. A failed architecture change must not alter the next upgrade.
+    for entry in "$BIN" "$WRAPPER" "$ENVFILE" "$MARKER"; do
+      if ! cp -p "$tmp/old-$(basename "$entry")" "$entry"; then
+        echo "Rollback could not restore $entry; manual recovery required" >&2
+        exit 1
+      fi
+    done
+    if [ "$init" = systemd ]; then
+      if [ -f "$tmp/old-unit" ]; then cp -p "$tmp/old-unit" "$UNIT"; fi
+      systemctl daemon-reload && systemctl restart monitor-agent || echo "Previous service did not restart" >&2
+    elif [ "$init" = openrc ]; then
+      if [ -f "$tmp/old-rc" ]; then cp -p "$tmp/old-rc" "$RC"; fi
+      rc-service monitor-agent restart || echo "Previous service did not restart" >&2
+    else
+      start_manual || echo "Previous process did not restart" >&2
+    fi
   fi
   exit 1
 }
@@ -245,8 +305,8 @@ NoNewPrivileges=yes
 [Install]
 WantedBy=multi-user.target
 EOF
-  systemctl daemon-reload
-  systemctl enable monitor-agent >/dev/null
+  systemctl daemon-reload || rollback
+  systemctl enable monitor-agent >/dev/null || rollback
   systemctl restart monitor-agent || rollback
   sleep 3
   systemctl is-active --quiet monitor-agent || rollback
@@ -265,7 +325,7 @@ depend() { need net; }
 start_pre() { checkpath --file --owner monitor-agent --mode 0600 /var/log/monitor-agent.log; }
 EOF
   chmod 0755 "$RC"
-  rc-update add monitor-agent default >/dev/null
+  rc-update add monitor-agent default >/dev/null || rollback
   rc-service monitor-agent restart || rollback
   sleep 3
   pidof monitor-agent >/dev/null 2>&1 || rollback
@@ -275,5 +335,4 @@ else
   echo "Agent started manually (PID $(cat "$PIDFILE"))."
   echo "IMPORTANT: configure container startup to run $WRAPPER after reboot."
 fi
-rm -f "$BIN.old"
 echo "Installed $TARGET. Hub and node token preserved on upgrades."

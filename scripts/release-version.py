@@ -52,16 +52,29 @@ def choose(component, base, root=ROOT):
     return max(revisions, key=lambda tag: key(tag, component), default=normal)
 
 
+def extra_publish_tag(base, root=ROOT):
+    """Keep build-only compatibility revisions separate from security fixes."""
+    lock_tag = choose("extra", base, root)
+    path = root / "release" / lock_tag / "compat-revision"
+    if not path.exists():
+        return lock_tag
+    revision = path.read_text().strip()
+    if not re.fullmatch(r"[1-9][0-9]*", revision):
+        raise ValueError("Invalid compatibility revision: " + str(path))
+    return lock_tag + "-compat." + revision
+
 def main(args):
     if len(args) == 2 and args[0] in ("extra", "windows"):
         print(choose(*args))
+    elif len(args) == 2 and args[0] == "extra-publish":
+        print(extra_publish_tag(args[1]))
     elif args == ["latest-windows"]:
         tags = published(json.load(sys.stdin), "windows")
         if not tags:
             raise ValueError("No published Windows release")
         print(max(tags, key=lambda tag: key(tag, "windows")))
     else:
-        raise ValueError("Usage: release-version.py extra|windows vX.Y.Z, or latest-windows")
+        raise ValueError("Usage: release-version.py extra|extra-publish|windows vX.Y.Z, or latest-windows")
 
 
 if __name__ == "__main__":
