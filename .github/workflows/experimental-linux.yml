@@ -72,7 +72,7 @@ jobs:
           version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
           test "v$version" = "$TAG"
           sha256sum Cargo.lock > upstream-lock.sha256
-      - name: Build with image-native nightly sysroot
+      - name: Rebuild std with image-native nightly and CRT
         env:
           TARGET: ${{ matrix.target }}
           IMAGE: ${{ matrix.image }}
@@ -87,12 +87,19 @@ jobs:
           docker pull "$image"
           docker image inspect "$image" --format '{{json .Config.Env}}'
           docker run --rm --entrypoint rustc "$image" +nightly --version --verbose
-          docker run --rm --entrypoint rustc "$image" +nightly --print target-libdir --target "$TARGET"
+          libdir="$(docker run --rm --entrypoint rustc "$image" +nightly --print target-libdir --target "$TARGET")"
+          sysroot="$(docker run --rm --entrypoint rustc "$image" +nightly --print sysroot)"
+          # The bundled sysroot was built by a separate helper and its
+          # panic_abort metadata is incompatible with upstream's abort profile.
+          # Rebuild std/panic_abort with the SAME compiler and Cargo profile,
+          # retaining the image's existing musl CRT and native linker.
+          docker run --rm --entrypoint ls "$image" "$sysroot/lib/rustlib/src/rust/library/Cargo.toml"
+          docker run --rm --entrypoint ls "$image" "$libdir/self-contained"
           docker run --rm --entrypoint cargo \
             -e RUSTUP_TOOLCHAIN=nightly \
             -e RUSTFLAGS="-C target-feature=+crt-static" \
             -v "$PWD:/home/rust/src" -w /home/rust/src \
-            "$image" +nightly build --release --locked --target "$TARGET"
+            "$image" +nightly build -Z build-std=std,panic_abort --release --locked --target "$TARGET"
           sha256sum -c upstream-lock.sha256
           mkdir -p dist
           cp "target/$TARGET/release/monitor-agent" "dist/monitor-agent-$TARGET"
