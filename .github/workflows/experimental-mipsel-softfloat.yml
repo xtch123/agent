@@ -76,7 +76,10 @@ jobs:
             -v "$PWD:/home/rust/src" -w /home/rust/src \
             "$IMAGE" -s -e -u -o pipefail <<'BASH' 2>&1 | tee build.log
           # Build the C sysroot inside the same image to avoid host glibc drift.
-          git init /tmp/musl-cross-make
+          for tool in curl git make gcc g++ bison flex patch tar xz sha1sum; do
+            command -v "$tool" || { echo "Missing build prerequisite: $tool" >&2; exit 1; }
+          done
+          git init -q -b main /tmp/musl-cross-make
           git -C /tmp/musl-cross-make remote add origin https://github.com/richfelker/musl-cross-make.git
           git -C /tmp/musl-cross-make fetch --depth 1 origin "$MUSL_CROSS_MAKE_REV"
           git -C /tmp/musl-cross-make checkout --detach FETCH_HEAD
@@ -87,6 +90,7 @@ jobs:
           GCC_VER = 12.4.0
           MUSL_VER = 1.2.5
           BINUTILS_VER = 2.44
+          DL_CMD = curl --fail --location --retry 3 -C - -o
           COMMON_CONFIG += --disable-nls
           GCC_CONFIG += --enable-languages=c --disable-libquadmath --disable-decimal-float --disable-multilib
           MAKE
