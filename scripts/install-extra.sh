@@ -198,6 +198,16 @@ fi
 
 install -d -m 0755 "$ROOT"
 install -m 0755 "$tmp/$filename" "$ROOT/.monitor-agent-new.$$"
+# Snapshot the previous installation before stopping it. The temporary
+# directory is private (mktemp -d); preserve owner and mode on rollback.
+if [ "$UPGRADE" = 1 ]; then
+  for entry in "$BIN" "$WRAPPER" "$ENVFILE" "$MARKER"; do
+    [ -f "$entry" ] || { echo "Incomplete previous installation: $entry" >&2; exit 1; }
+    cp -p "$entry" "$tmp/old-$(basename "$entry")"
+  done
+  if [ "$init" = systemd ] && [ -f "$UNIT" ]; then cp -p "$UNIT" "$tmp/old-unit"; fi
+  if [ "$init" = openrc ] && [ -f "$RC" ]; then cp -p "$RC" "$tmp/old-rc"; fi
+fi
 
 # Stop only our manual process, if a PID file identifies the monitor-agent executable.
 if [ "$init" = manual ] && [ -f "$PIDFILE" ]; then
@@ -210,7 +220,6 @@ if [ "$init" = manual ] && [ -f "$PIDFILE" ]; then
 fi
 if [ "$init" = systemd ]; then systemctl stop monitor-agent 2>/dev/null || :; fi
 if [ "$init" = openrc ]; then rc-service monitor-agent stop 2>/dev/null || :; fi
-[ ! -e "$BIN" ] || cp "$BIN" "$BIN.old"
 mv -f "$ROOT/.monitor-agent-new.$$" "$BIN"
 
 cat > "$WRAPPER" <<'EOF'
@@ -231,12 +240,18 @@ chmod 0755 "$WRAPPER"
     printf 'MONITOR_IFACE=%s\n' "$IFACE"
     printf 'MONITOR_INTERVAL=%s\n' "$INTERVAL"
     printf 'MONITOR_INSECURE=%s\n' "$INSECURE"
-  } > "$ENVFILE"
+  } > "$tmp/new-agent.env"
 )
 if [ "$init" != manual ]; then
-  chown root:monitor-agent "$ENVFILE"
-  chmod 0640 "$ENVFILE"
+  chown root:monitor-agent "$tmp/new-agent.env"
+  chmod 0640 "$tmp/new-agent.env"
+else
+  chown root:root "$tmp/new-agent.env"
+  chmod 0600 "$tmp/new-agent.env"
 fi
+# Copy via a private file in the destination directory for an atomic rename.
+cp -p "$tmp/new-agent.env" "$ROOT/.agent-env-new.$$"
+mv -f "$ROOT/.agent-env-new.$$" "$ENVFILE"
 printf '%s\n' "$TARGET" > "$MARKER"
 
 start_manual() {
@@ -247,12 +262,27 @@ start_manual() {
 }
 
 rollback() {
-  echo "Agent failed to start; restoring old binary if present" >&2
-  if [ -e "$BIN.old" ]; then
-    mv -f "$BIN.old" "$BIN"
-    if [ "$init" = systemd ]; then systemctl restart monitor-agent 2>/dev/null || :; fi
-    if [ "$init" = openrc ]; then rc-service monitor-agent restart 2>/dev/null || :; fi
-    if [ "$init" = manual ]; then start_manual || :; fi
+  echo "Agent failed to start; restoring previous installation if present" >&2
+  if [ "$UPGRADE" = 1 ]; then
+    if [ "$init" = systemd ]; then systemctl stop monitor-agent 2>/dev/null || :; fi
+    if [ "$init" = openrc ]; then rc-service monitor-agent stop 2>/dev/null || :; fi
+    # Restore binary, wrapper, credentials/settings and architecture marker
+    # together. A failed architecture change must not alter the next upgrade.
+    for entry in "$BIN" "$WRAPPER" "$ENVFILE" "$MARKER"; do
+      if ! cp -p "$tmp/old-$(basename "$entry")" "$entry"; then
+        echo "Rollback could not restore $entry; manual recovery required" >&2
+        exit 1
+      fi
+    done
+    if [ "$init" = systemd ]; then
+      if [ -f "$tmp/old-unit" ]; then cp -p "$tmp/old-unit" "$UNIT"; fi
+      systemctl daemon-reload && systemctl restart monitor-agent || echo "Previous service did not restart" >&2
+    elif [ "$init" = openrc ]; then
+      if [ -f "$tmp/old-rc" ]; then cp -p "$tmp/old-rc" "$RC"; fi
+      rc-service monitor-agent restart || echo "Previous service did not restart" >&2
+    else
+      start_manual || echo "Previous process did not restart" >&2
+    fi
   fi
   exit 1
 }
@@ -275,8 +305,8 @@ NoNewPrivileges=yes
 [Install]
 WantedBy=multi-user.target
 EOF
-  systemctl daemon-reload
-  systemctl enable monitor-agent >/dev/null
+  systemctl daemon-reload || rollback
+  systemctl enable monitor-agent >/dev/null || rollback
   systemctl restart monitor-agent || rollback
   sleep 3
   systemctl is-active --quiet monitor-agent || rollback
@@ -295,7 +325,7 @@ depend() { need net; }
 start_pre() { checkpath --file --owner monitor-agent --mode 0600 /var/log/monitor-agent.log; }
 EOF
   chmod 0755 "$RC"
-  rc-update add monitor-agent default >/dev/null
+  rc-update add monitor-agent default >/dev/null || rollback
   rc-service monitor-agent restart || rollback
   sleep 3
   pidof monitor-agent >/dev/null 2>&1 || rollback
@@ -305,5 +335,4 @@ else
   echo "Agent started manually (PID $(cat "$PIDFILE"))."
   echo "IMPORTANT: configure container startup to run $WRAPPER after reboot."
 fi
-rm -f "$BIN.old"
 echo "Installed $TARGET. Hub and node token preserved on upgrades."
