@@ -75,7 +75,7 @@ select_target() {
       mips*)
         # uname can report mips for either endian and mips64 on 32-bit userlands.
         # ELF EI_CLASS / EI_DATA of this shell identifies the actual userspace.
-        elf=$(od -An -tu1 -j 4 -N 2 "/proc/$/exe" 2>/dev/null) || {
+        elf=$(od -An -tu1 -j 4 -N 2 "/proc/$$/exe" 2>/dev/null) || {
           echo "Cannot detect MIPS userspace ELF; pass --target" >&2; exit 2;
         }
         set -- $elf
