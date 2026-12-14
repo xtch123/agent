@@ -22,7 +22,7 @@
 
 2026-12-14：正式 [extra-v1.3.1](https://github.com/xtch123/agent/releases/tag/extra-v1.3.1) 已成功构建 10 种架构。剩余目标不应通过降低安全标准或伪装架构来发布。
 
-- MIPS 四种目标与 s390x musl：使用独立的 [Experimental Linux Actions](https://github.com/xtch123/agent/actions/workflows/experimental-linux.yml)，尝试使用按 OCI digest 锁定的交叉编译镜像自带 nightly 与已构建 sysroot（含 CRT）；此前独立 `-Z build-std` 已推进至链接阶段，但未通过静态链接验收。锁文件审计、静态链接检查和 QEMU 版本启动测试通过后才上传短期 Actions 实验产物；不创建正式 Release、不改变 Latest、不参与安装器自动升级。实验使用的 nightly 与正式构建工具链不同；测试通过也不代表实机或 TLS 全功能验证完成。
+- MIPS 四种目标与 s390x musl：使用独立的 [Experimental Linux Actions](https://github.com/xtch123/agent/actions/workflows/experimental-linux.yml)，使用按 OCI digest 锁定的镜像自带 nightly 与 CRT，并以 `-Z build-std=std,panic_abort` 重建匹配的 Rust 标准库。[第七轮实验](https://github.com/xtch123/agent/actions/runs/49202209142) 五种目标均通过静态链接与 QEMU 启动并上传产物，但 MIPSEL 存在软/硬浮点 ABI 混用警告，旧产物仅供诊断，暂不建议运行；后续构建遇到该警告将拒绝分发二进制。锁文件审计、静态链接检查和 QEMU 版本启动测试通过后才上传短期 Actions 实验产物；不创建正式 Release、不改变 Latest、不参与安装器自动升级。实验使用的 nightly 与正式构建工具链不同；测试通过也不代表实机或 TLS 全功能验证完成。
 - i586：当前上游使用的 ring 0.17.14 要求 SSE/SSE2，而原始 Pentium/i586 不具备这些指令。强制开启 SSE2 不能恢复真正的 i586 兼容性；已有 i686 构建供具备相应指令集的机器使用。独立 [i586 OpenSSL 实验](https://github.com/xtch123/agent/actions/runs/49198575487) 已通过静态编译、QEMU Pentium 启动、独立 TLS 1.2/1.3 探针的可信证书及错误主机名验证，并上传实验产物；尚未验证完整 Agent 与 Hub 的 TLS 会话或实体 Pentium，也未进入正式 Release。
 - 正式发布仍使用上游锁定 Rust 工具链与 Cargo.lock，保留安全审计、ARMv7 强制构建和现有安全修订版本规则。
 
