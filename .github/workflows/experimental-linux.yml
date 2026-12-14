@@ -89,8 +89,19 @@ jobs:
               rustc +"$NIGHTLY" --print target-list | grep -Fx "$TARGET"
               # build-std supplies Rust libraries, not musl/GCC startup objects.
               # Use the image's native cross-GCC sysroot for CRT and libc.
-              cc="$TARGET-gcc"
-              command -v "$cc"
+              # The image toolchain can live outside the non-login shell PATH.
+              export PATH="/usr/local/musl/bin:$PATH"
+              cc="$(command -v "$TARGET-gcc" || true)"
+              if [ -z "$cc" ]; then
+                cc="$(find /usr/local /opt -name "$TARGET-gcc" -print -quit 2>/dev/null || true)"
+              fi
+              if [ -z "$cc" ] || [ ! -x "$cc" ]; then
+                printf "Cross compiler missing for %s; PATH=%s\n" "$TARGET" "$PATH" >&2
+                ls -la /usr/local/musl/bin/ >&2 || true
+                exit 1
+              fi
+              export PATH="$(dirname "$cc"):$PATH"
+              printf "Cross compiler: %s\n" "$cc"
               "$cc" -print-sysroot
               for obj in crt1.o crti.o crtbegin.o crtend.o crtn.o libc.a; do
                 p="$("$cc" -print-file-name="$obj")"
