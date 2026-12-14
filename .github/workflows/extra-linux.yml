@@ -1,23 +1,29 @@
 name: Extra Linux architectures
 
+# Branch builds produce candidates only; the main branch may publish after
+# the exact same mandatory 16-architecture checks and artifact verification.
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, integration/linux-16-release]
     paths:
       - .github/workflows/extra-linux.yml
       - scripts/install-extra.sh
-      - 'security/**'
+      - scripts/test-install-extra.py
       - scripts/release-version.py
       - scripts/test-release-version.py
+      - 'compat/**'
+      - 'release/**'
+      - 'security/**'
   schedule:
     - cron: '23 4 * * *'
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
-  group: extra-linux-release
+  group: extra-linux-release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -31,12 +37,15 @@ jobs:
           bash -n scripts/install-extra.sh
           sh scripts/install-extra.sh --help >/dev/null
           python3 scripts/test-release-version.py
+          python3 scripts/test-install-extra.py
 
   resolve:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.upstream.outputs.tag }}
       release_tag: ${{ steps.upstream.outputs.release_tag }}
+      publish_tag: ${{ steps.upstream.outputs.publish_tag }}
+      source_sha: ${{ steps.upstream.outputs.source_sha }}
       build: ${{ steps.upstream.outputs.build }}
     steps:
       - uses: actions/checkout@v7
@@ -54,12 +63,26 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           release="$(python3 scripts/release-version.py extra "$tag")"
           echo "release_tag=$release" >> "$GITHUB_OUTPUT"
-          if gh release view "$release" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "build=false" >> "$GITHUB_OUTPUT"
-            echo "$release already published" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "build=true" >> "$GITHUB_OUTPUT"
+          publish="$(python3 scripts/release-version.py extra-publish "$tag")"
+          echo "publish_tag=$publish" >> "$GITHUB_OUTPUT"
+          source="$(gh api "repos/monitor-probe/agent/commits/$tag" --jq .sha)"
+          [[ "$source" =~ ^[0-9a-f]{40}$ ]]
+          echo "source_sha=$source" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            releases="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | [.tag_name, .draft, .prerelease] | @tsv')"
+            found="$(printf '%s\n' "$releases" | awk -F '\t' -v t="$publish" '$1 == t { print $2 " " $3 }')"
+            case "$found" in
+              'false false')
+                echo "build=false" >> "$GITHUB_OUTPUT"
+                echo "$publish already published; never overwrite historical artifacts." >> "$GITHUB_STEP_SUMMARY"
+                exit 0 ;;
+              '') : ;;
+              *) echo "::error::Existing draft/prerelease $publish must be inspected before publication"; exit 1 ;;
+            esac
           fi
+          test -s "compat/i586/$release/Cargo.lock" || { echo "::error::Missing reviewed i586 lock for $release"; exit 1; }
+          echo "build=true" >> "$GITHUB_OUTPUT"
+          echo "Candidate $publish from upstream $tag ($source)" >> "$GITHUB_STEP_SUMMARY"
 
   security-audit:
     needs: resolve
@@ -78,15 +101,27 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.resolve.outputs.tag }}
           RELEASE: ${{ needs.resolve.outputs.release_tag }}
+          SOURCE_SHA: ${{ needs.resolve.outputs.source_sha }}
         run: |
           set -euo pipefail
           if [[ "$RELEASE" == "extra-$TAG" ]]; then
-            gh api "repos/monitor-probe/agent/contents/Cargo.lock?ref=$TAG" --jq .content | base64 -d > release.lock
+            gh api "repos/monitor-probe/agent/contents/Cargo.lock?ref=$SOURCE_SHA" --jq .content | base64 -d > release.lock
           else
             cp "security/$RELEASE/Cargo.lock" release.lock
           fi
           test -s release.lock
           cargo audit --file release.lock
+          cp release.lock Cargo.upstream.lock
+          cp "compat/i586/$RELEASE/Cargo.lock" Cargo.i586.lock
+          cargo audit --file Cargo.i586.lock
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: audited-lockfiles
+          path: |
+            Cargo.upstream.lock
+            Cargo.i586.lock
+          if-no-files-found: error
+          retention-days: 7
 
   build:
     needs: [resolve, security-audit]
@@ -99,30 +134,23 @@ jobs:
         include:
           # Required: ARMv7 hard-float (the Alpine NAT VPS).
           - {target: armv7-unknown-linux-musleabihf, image: armv7-musleabihf, required: 'true'}
-          # Candidates: publish only if compilation succeeds.
-          - {target: armv7-unknown-linux-musleabi, image: armv7-musleabi, required: 'false'}
-          - {target: arm-unknown-linux-musleabihf, image: arm-musleabihf, required: 'false'}
-          - {target: arm-unknown-linux-musleabi, image: arm-musleabi, required: 'false'}
-          - {target: armv5te-unknown-linux-musleabi, image: armv5te-musleabi, required: 'false'}
-          - {target: i686-unknown-linux-musl, image: i686-musl, required: 'false'}
-          - {target: i586-unknown-linux-musl, image: i586-musl, required: 'false'}
-          - {target: riscv64gc-unknown-linux-musl, image: riscv64gc-musl, required: 'false'}
-          - {target: loongarch64-unknown-linux-musl, image: loongarch64-musl, required: 'false'}
-          - {target: powerpc64le-unknown-linux-musl, image: powerpc64le-musl, required: 'false'}
-          # Experimental nightly toolchains.
-          - {target: mips-unknown-linux-musl, image: mips-musl, required: 'false'}
-          - {target: mipsel-unknown-linux-musl, image: mipsel-musl, required: 'false'}
-          - {target: mips64-unknown-linux-muslabi64, image: mips64-muslabi64, required: 'false'}
-          - {target: mips64el-unknown-linux-muslabi64, image: mips64el-muslabi64, required: 'false'}
-          - {target: s390x-unknown-linux-musl, image: s390x-musl, required: 'false'}
-          - {target: powerpc64-unknown-linux-musl, image: powerpc64-musl, required: 'false'}
+          # All ten existing targets are mandatory.
+          - {target: armv7-unknown-linux-musleabi, image: armv7-musleabi, required: 'true'}
+          - {target: arm-unknown-linux-musleabihf, image: arm-musleabihf, required: 'true'}
+          - {target: arm-unknown-linux-musleabi, image: arm-musleabi, required: 'true'}
+          - {target: armv5te-unknown-linux-musleabi, image: armv5te-musleabi, required: 'true'}
+          - {target: i686-unknown-linux-musl, image: i686-musl, required: 'true'}
+          - {target: riscv64gc-unknown-linux-musl, image: riscv64gc-musl, required: 'true'}
+          - {target: loongarch64-unknown-linux-musl, image: loongarch64-musl, required: 'true'}
+          - {target: powerpc64le-unknown-linux-musl, image: powerpc64le-musl, required: 'true'}
+          - {target: powerpc64-unknown-linux-musl, image: powerpc64-musl, required: 'true'}
 
     steps:
       - name: Checkout official release (not fork's potentially stale branch)
         uses: actions/checkout@v7
         with:
           repository: monitor-probe/agent
-          ref: ${{ needs.resolve.outputs.tag }}
+          ref: ${{ needs.resolve.outputs.source_sha }}
           persist-credentials: false
 
       - name: Checkout pinned security lockfile
@@ -184,6 +212,14 @@ jobs:
                 set -- "$libdir"/libcore-*.rlib
                 test -f "$1"
                 echo "Rust standard library verified for $TARGET"
+                # Some musl targets default to dynamically linked CRT.
+                # Keep any image-provided flags and explicitly require static CRT.
+                case "$TARGET" in
+                  riscv64gc-*|loongarch64-*|powerpc64-*)
+                    export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static"
+                    echo "Static CRT required for $TARGET"
+                    ;;
+                esac
                 cargo build --release --locked --target "$TARGET"
               '; then
             cp "target/$TARGET/release/monitor-agent" "dist/monitor-agent-$TARGET"
@@ -196,67 +232,814 @@ jobs:
             if [ "$REQUIRED" = 'true' ]; then exit 1; fi
           fi
 
+      - name: Verify static ELF and start in QEMU
+        env:
+          TARGET: ${{ matrix.target }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary="dist/monitor-agent-$TARGET"
+          echo "Inspecting $TARGET ELF"
+          file "$binary"
+          readelf -h "$binary"
+          readelf -l "$binary" | tee elf-segments.txt
+          readelf -d "$binary" | tee elf-dynamic.txt
+          if grep -q INTERP elf-segments.txt; then
+            echo "::error::ELF has a runtime interpreter: $TARGET"
+            exit 1
+          fi
+          if grep -q '(NEEDED)' elf-dynamic.txt; then
+            echo "::error::ELF has shared-library dependencies: $TARGET"
+            exit 1
+          fi
+          echo "Static ELF checks passed for $TARGET"
+          case "$TARGET" in
+            arm*) qemu=qemu-arm ;;
+            i686*) qemu=qemu-i386 ;;
+            riscv64*) qemu=qemu-riscv64 ;;
+            loongarch64*) qemu=qemu-loongarch64 ;;
+            powerpc64le*) qemu=qemu-ppc64le ;;
+            powerpc64*) qemu=qemu-ppc64 ;;
+            *) exit 1 ;;
+          esac
+          sudo apt-get update
+          sudo apt-get install -y qemu-user
+          status=0
+          output="$(timeout 30 "$qemu" "$binary" --help 2>&1)" || status=$?
+          printf '%s\n' "$output"
+          printf 'QEMU exit status: %s\n' "$status"
+          test "$status" -eq 2
+          printf '%s\n' "$output" | grep -Fx "monitor-agent ${TAG#v}"
+
+      - name: Preserve baseline ELF failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: diagnostics-baseline-${{ matrix.target }}
+          path: |
+            elf-segments.txt
+            elf-dynamic.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Upload successful build
         if: steps.compile.outputs.ok == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: extra-${{ matrix.target }}
           path: dist/monitor-agent-${{ matrix.target }}
           if-no-files-found: error
           retention-days: 7
 
-  release:
-    needs: [validate, resolve, security-audit, build]
-    if: needs.resolve.outputs.build == 'true'
+
+  tier3:
+    needs: [resolve, security-audit]
+    env:
+      TAG: ${{ needs.resolve.outputs.tag }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: mips-unknown-linux-musl, image: mips-musl, digest: 'e40f7f09db944dc0a80faa2219fbd3cbf6c3f7eb277d8f61295cac621d964bdd', qemu: qemu-mips}
+          - {target: mips64-unknown-linux-muslabi64, image: mips64-muslabi64, digest: '67cf8bd4b145e19df572d0b8c7ad42fbec8548ef72939f199c3eaf0fc90cab05', qemu: qemu-mips64}
+          - {target: mips64el-unknown-linux-muslabi64, image: mips64el-muslabi64, digest: 'cf645ff0c28396a303d854da7d3ae9fa5d4404aca0ca28fc39d38e6910977d50', qemu: qemu-mips64el}
+          - {target: s390x-unknown-linux-musl, image: s390x-musl, digest: '42e45023466a2b7c107041fdba70f1d7982c9c6ff2a4467ca9f2a3d8d489ce48', qemu: qemu-s390x}
+    steps:
+      - name: Checkout official release (not fork's potentially stale branch)
+        uses: actions/checkout@v7
+        with:
+          repository: monitor-probe/agent
+          ref: ${{ needs.resolve.outputs.source_sha }}
+          persist-credentials: false
+
+      - name: Checkout pinned security lockfile
+        if: needs.resolve.outputs.release_tag != format('extra-{0}', needs.resolve.outputs.tag)
+        uses: actions/checkout@v7
+        with:
+          path: .fork-config
+          persist-credentials: false
+
+      - name: Apply reviewed security dependency update
+        if: needs.resolve.outputs.release_tag != format('extra-{0}', needs.resolve.outputs.tag)
+        env:
+          RELEASE: ${{ needs.resolve.outputs.release_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected="$(cat ".fork-config/security/$RELEASE/upstream-lock.sha")"
+          [[ "$expected" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git hash-object Cargo.lock)" = "$expected"
+          cp ".fork-config/security/$RELEASE/Cargo.lock" Cargo.lock
+          rm -rf .fork-config
+
+      - name: Verify Cargo version
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
+          test "v$version" = "$TAG"
+
+      - name: Verify upstream source version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
+          test "v$version" = "$TAG"
+          sha256sum Cargo.lock > upstream-lock.sha256
+      - name: Rebuild std with image-native nightly and CRT
+        env:
+          TARGET: ${{ matrix.target }}
+          IMAGE: ${{ matrix.image }}
+          DIGEST: ${{ matrix.digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The image builds a matched nightly sysroot including CRT objects.
+          # Do not let the upstream rust-toolchain.toml select a fresh sysroot.
+          # Invoke the compiler directly as a container entrypoint, not a shell.
+          image="ghcr.io/rust-cross/rust-musl-cross@sha256:$DIGEST"
+          docker pull "$image"
+          docker image inspect "$image" --format '{{json .Config.Env}}'
+          docker run --rm --entrypoint rustc "$image" +nightly --version --verbose
+          libdir="$(docker run --rm --entrypoint rustc "$image" +nightly --print target-libdir --target "$TARGET")"
+          sysroot="$(docker run --rm --entrypoint rustc "$image" +nightly --print sysroot)"
+          # The bundled sysroot was built by a separate helper and its
+          # panic_abort metadata is incompatible with upstream's abort profile.
+          # Rebuild std/panic_abort with the SAME compiler and Cargo profile,
+          # retaining the image's existing musl CRT and native linker.
+          docker run --rm --entrypoint ls "$image" "$sysroot/lib/rustlib/src/rust/library/Cargo.toml"
+          docker run --rm --entrypoint ls "$image" "$libdir/self-contained"
+          docker run --rm --entrypoint cargo \
+            -e RUSTUP_TOOLCHAIN=nightly \
+            -e RUSTFLAGS="-C target-feature=+crt-static" \
+            -v "$PWD:/home/rust/src" -w /home/rust/src \
+            "${image}" +nightly build -Z cargo-lints -Z build-std=std,panic_abort --release --locked --target "$TARGET" 2>&1 | tee build.log
+          sha256sum -c upstream-lock.sha256
+          mkdir -p dist
+          cp "target/$TARGET/release/monitor-agent" "dist/monitor-agent-$TARGET"
+          chmod 755 "dist/monitor-agent-$TARGET"
+          file "dist/monitor-agent-$TARGET"
+          readelf -h "dist/monitor-agent-$TARGET"
+          readelf -A "dist/monitor-agent-$TARGET" > elf-attributes.txt
+          cat elf-attributes.txt
+          readelf -l "dist/monitor-agent-$TARGET" > elf-segments.txt
+          readelf -d "dist/monitor-agent-$TARGET" > elf-dynamic.txt
+          if grep -q 'INTERP' elf-segments.txt || grep -q '(NEEDED)' elf-dynamic.txt; then
+            echo "::error::Expected a statically linked musl binary"
+            exit 1
+          fi
+          if grep -Eq 'uses -m(hard|soft)-float.*uses -m(hard|soft)-float|linking.*(hard.float|soft.float).*mismatch' build.log; then
+            echo "::error::Floating-point ABI mismatch; do not distribute this binary"
+            exit 1
+          fi
+      - name: Smoke test under QEMU
+        env:
+          TARGET: ${{ matrix.target }}
+          QEMU: ${{ matrix.qemu }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y qemu-user
+          # Upstream emits version + usage on stderr and exits 2 for --help.
+          status=0
+          output="$(timeout 30 "$QEMU" "dist/monitor-agent-$TARGET" --help 2>&1)" || status=$?
+          printf '%s\n' "$output"
+          test "$status" -eq 2
+          printf '%s\n' "$output" | grep -Fx "monitor-agent ${TAG#v}"
+          (cd dist && sha256sum monitor-agent-* > SHA256SUMS)
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: extra-${{ matrix.target }}
+          path: dist/monitor-agent-${{ matrix.target }}
+          if-no-files-found: error
+          retention-days: 7
+      - name: Preserve failure diagnostics only
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: diagnostics-${{ env.TAG }}-${{ matrix.target }}
+          path: |
+            build.log
+            elf-attributes.txt
+            elf-segments.txt
+            elf-dynamic.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
+  pentium:
+    needs: [resolve, security-audit]
+    env:
+      TAG: ${{ needs.resolve.outputs.tag }}
+      TARGET: i586-unknown-linux-musl
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout official release (not fork's potentially stale branch)
+        uses: actions/checkout@v7
+        with:
+          repository: monitor-probe/agent
+          ref: ${{ needs.resolve.outputs.source_sha }}
+          persist-credentials: false
+
+      - name: Checkout pinned security lockfile
+        if: needs.resolve.outputs.release_tag != format('extra-{0}', needs.resolve.outputs.tag)
+        uses: actions/checkout@v7
+        with:
+          path: .fork-config
+          persist-credentials: false
+
+      - name: Apply reviewed security dependency update
+        if: needs.resolve.outputs.release_tag != format('extra-{0}', needs.resolve.outputs.tag)
+        env:
+          RELEASE: ${{ needs.resolve.outputs.release_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected="$(cat ".fork-config/security/$RELEASE/upstream-lock.sha")"
+          [[ "$expected" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git hash-object Cargo.lock)" = "$expected"
+          cp ".fork-config/security/$RELEASE/Cargo.lock" Cargo.lock
+          rm -rf .fork-config
+
+      - name: Verify Cargo version
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
+          test "v$version" = "$TAG"
+
+      - name: Checkout reviewed i586 dependency lock
+        uses: actions/checkout@v7
+        with:
+          path: .compat-config
+          persist-credentials: false
+      - name: Select exact reviewed i586 lock
+        env:
+          RELEASE: ${{ needs.resolve.outputs.release_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=".compat-config/compat/i586/$RELEASE/Cargo.lock"
+          test -s "$source" || { echo "::error::Missing reviewed i586 dependency lock for $RELEASE; review the new upstream version before publishing"; exit 1; }
+          if [[ "$RELEASE" == extra-v1.3.1 ]]; then
+            printf '%s  %s\n' '3f338d22e4fb893aa34b4e350ed4f4f34ef8d955fbd85c835daa9d9b4a5013ef' "$source" | sha256sum -c -
+          fi
+          cp "$source" Cargo.lock
+          rm -rf .compat-config
+      - name: Prepare isolated OpenSSL provider candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          manifest = Path("Cargo.toml")
+          src = Path("src/main.rs")
+          text = manifest.read_text()
+          old = 'rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }'
+          new = 'rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }\nrustls_openssl = { package = "rustls-openssl", version = "=0.4.2", default-features = false, features = ["tls12", "vendored"] }'
+          assert text.count(old) == 1
+          manifest.write_text(text.replace(old, new))
+          text = src.read_text()
+          marker = 'async fn main() -> Result<()> {\n'
+          assert text.count(marker) == 1
+          src.write_text(text.replace(marker, marker + '    rustls_openssl::default_provider().install_default().map_err(|_| anyhow::anyhow!("TLS crypto provider already installed"))?;\n'))
+          PY
+          mkdir -p examples
+          cat > examples/legacy_tls_probe.rs <<'RS'
+          use std::{error::Error, net::TcpStream, sync::Arc, time::Duration};
+          use rustls::{ClientConfig, ClientConnection, RootCertStore, pki_types::{CertificateDer, ServerName}};
+
+          fn main() -> Result<(), Box<dyn Error>> {
+              rustls_openssl::default_provider().install_default().map_err(|_| "provider already installed")?;
+              let ca = std::fs::read("root.der")?;
+              let mut roots = RootCertStore::empty();
+              roots.add(CertificateDer::from(ca))?;
+              let config = Arc::new(ClientConfig::builder_with_provider(Arc::new(rustls_openssl::default_provider())).with_safe_default_protocol_versions()?.with_root_certificates(roots).with_no_client_auth());
+              for (host, valid) in [("localhost", true), ("wrong.invalid", false)] {
+                  let mut conn = ClientConnection::new(config.clone(), ServerName::try_from(host)?)?;
+                  let mut sock = TcpStream::connect("127.0.0.1:18443")?;
+                  sock.set_read_timeout(Some(Duration::from_secs(10)))?;
+                  sock.set_write_timeout(Some(Duration::from_secs(10)))?;
+                  let result = (|| -> std::io::Result<()> {
+                      while conn.is_handshaking() {
+                          conn.complete_io(&mut sock)?;
+                      }
+                      Ok(())
+                  })();
+                  if valid {
+                      result?;
+                      println!("Trusted certificate accepted");
+                  } else {
+                      let err = result.expect_err("wrong hostname was accepted");
+                      match err.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>()) {
+                          Some(rustls::Error::InvalidCertificate(_)) => println!("Wrong hostname rejected"),
+                          _ => return Err(err.into()),
+                      }
+                  }
+              }
+              Ok(())
+          }
+          RS
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Resolve candidate dependency graph and audit before compiling
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo tree --locked --target "$TARGET" > candidate-dependencies.txt
+          cargo tree --locked --target "$TARGET" -e normal > runtime-dependencies.txt
+          if grep -Eq '(^|[[:space:]])ring v[0-9]' runtime-dependencies.txt; then
+            echo "::error::ring remains in the i586 runtime dependency graph"
+            exit 1
+          fi
+          cargo install --locked cargo-audit
+          cargo audit --file Cargo.lock
+          sha256sum Cargo.lock > candidate-lock.sha256
+      - name: Cross-compile Agent and TLS probe without SSE2
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm -e TARGET \
+            -e CFLAGS_i586_unknown_linux_musl="-march=pentium -mno-sse -mno-sse2" \
+            -v "$PWD:/home/rust/src" -w /home/rust/src \
+            ghcr.io/rust-cross/rust-musl-cross:i586-musl \
+            sh -ec '
+              rustc --version
+              rustup target add "$TARGET"
+              cargo build --release --locked --target "$TARGET" --bin monitor-agent --example legacy_tls_probe
+            '
+          sha256sum -c candidate-lock.sha256
+          mkdir -p dist
+          cp "target/$TARGET/release/monitor-agent" "dist/monitor-agent-$TARGET"
+          cp "target/$TARGET/release/examples/legacy_tls_probe" dist/
+          chmod 755 dist/monitor-agent-* dist/legacy_tls_probe
+          for binary in dist/monitor-agent-* dist/legacy_tls_probe; do
+            file "$binary"
+            readelf -h "$binary"
+            readelf -l "$binary" > elf-segments.txt
+            readelf -d "$binary" > elf-dynamic.txt
+            if grep -q INTERP elf-segments.txt || grep -q '(NEEDED)' elf-dynamic.txt; then
+              echo "::error::Expected static executable"
+              exit 1
+            fi
+          done
+      - name: Verify startup and TLS on emulated original Pentium
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y qemu-user openssl
+          status=0
+          output="$(timeout 30 qemu-i386 -cpu pentium "dist/monitor-agent-$TARGET" --help 2>&1)" || status=$?
+          printf '%s\n' "$output"
+          test "$status" -eq 2
+          printf '%s\n' "$output" | grep -Fx "monitor-agent ${TAG#v}"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+            -subj /CN=ExperimentalRoot -keyout root.key -out root.pem \
+            -addext basicConstraints=critical,CA:TRUE \
+            -addext keyUsage=critical,keyCertSign
+          openssl req -new -newkey rsa:2048 -nodes -subj /CN=localhost -keyout leaf.key -out leaf.csr
+          printf 'basicConstraints=critical,CA:FALSE\nsubjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\nkeyUsage=digitalSignature,keyEncipherment\n' > leaf.ext
+          openssl x509 -req -in leaf.csr -CA root.pem -CAkey root.key -CAcreateserial \
+            -days 1 -extfile leaf.ext -out leaf.pem
+          openssl x509 -in root.pem -outform DER -out root.der
+          for protocol in -tls1_2 -tls1_3; do
+            openssl s_server -accept 127.0.0.1:18443 -cert leaf.pem -key leaf.key "$protocol" -www > server.log 2>&1 &
+            server=$!
+            trap 'kill "$server" 2>/dev/null || true' EXIT
+            sleep 1
+            kill -0 "$server"
+            timeout 60 qemu-i386 -cpu pentium dist/legacy_tls_probe
+            kill "$server"
+            wait "$server" || true
+            trap - EXIT
+          done
+          (cd dist && sha256sum monitor-agent-* > SHA256SUMS)
+          cp Cargo.lock candidate-dependencies.txt runtime-dependencies.txt dist/
+          git diff -- Cargo.toml src/main.rs > dist/experimental-source.patch
+          cp examples/legacy_tls_probe.rs dist/
+      - name: Verify production i586 Agent against real Hub on emulated Pentium
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o hub-e2e.sh https://raw.githubusercontent.com/monitor-probe/monitor/0d55ea20354ccb913dfba9a8b854b37123856315/scripts/e2e.sh
+          curl -fsSL --retry 3 -o monitor-hub https://github.com/monitor-probe/monitor/releases/latest/download/monitor-hub-x86_64-unknown-linux-musl
+          chmod 755 monitor-hub
+          cat > agent-pentium <<'SH'
+          #!/bin/sh
+          exec qemu-i386 -cpu pentium "$(dirname "$0")/dist/monitor-agent-i586-unknown-linux-musl" "$@"
+          SH
+          chmod 755 agent-pentium
+          timeout 100 sh hub-e2e.sh ./monitor-hub ./agent-pentium
+      - name: Verify production i586 Agent rejects an untrusted TLS certificate
+        shell: bash
+        run: |
+          set -euo pipefail
+          openssl s_server -accept 127.0.0.1:18443 -cert leaf.pem -key leaf.key -tls1_2 -www > untrusted-server.log 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          sleep 1
+          kill -0 "$server"
+          status=0
+          timeout 15 ./agent-pentium --server https://localhost:18443 --token test-only-token --interval 1 > untrusted-agent.log 2>&1 || status=$?
+          cat untrusted-agent.log
+          test "$status" -eq 124
+          grep -Ei 'invalid peer certificate|UnknownIssuer|unknown issuer|certificate verify failed' untrusted-agent.log
+          if grep -q 'connected to' untrusted-agent.log; then
+            echo "::error::Unexpected authenticated session with untrusted certificate"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: extra-${{ env.TARGET }}
+          path: dist/monitor-agent-${{ env.TARGET }}
+          if-no-files-found: error
+          retention-days: 7
+      - name: Preserve candidate validation evidence
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: evidence-${{ env.TARGET }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  mipsel_soft:
+    needs: [resolve, security-audit]
+    env:
+      TAG: ${{ needs.resolve.outputs.tag }}
+      TARGET: mipsel-unknown-linux-musl
+      IMAGE: ghcr.io/rust-cross/rust-musl-cross@sha256:9eb9d3e198473a405cfd287c22927bfa49d897a4e7abba9bbeb5a660b8bd3c83
+      MUSL_CROSS_MAKE_REV: 33ed1915d66485ac9a5efd5995410bca6cd8ff26
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout official release (not fork's potentially stale branch)
+        uses: actions/checkout@v7
+        with:
+          repository: monitor-probe/agent
+          ref: ${{ needs.resolve.outputs.source_sha }}
+          persist-credentials: false
+
+      - name: Checkout pinned security lockfile
+        if: needs.resolve.outputs.release_tag != format('extra-{0}', needs.resolve.outputs.tag)
+        uses: actions/checkout@v7
+        with:
+          path: .fork-config
+          persist-credentials: false
+
+      - name: Apply reviewed security dependency update
+        if: needs.resolve.outputs.release_tag != format('extra-{0}', needs.resolve.outputs.tag)
+        env:
+          RELEASE: ${{ needs.resolve.outputs.release_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected="$(cat ".fork-config/security/$RELEASE/upstream-lock.sha")"
+          [[ "$expected" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git hash-object Cargo.lock)" = "$expected"
+          cp ".fork-config/security/$RELEASE/Cargo.lock" Cargo.lock
+          rm -rf .fork-config
+
+      - name: Verify Cargo version
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
+          test "v$version" = "$TAG"
+
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Audit selected dependency lockfile
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo install --locked cargo-audit
+          cargo audit --file Cargo.lock
+          sha256sum Cargo.lock > upstream-lock.sha256
+      - name: Add Rust-to-C floating-point ABI probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p examples
+          cat > examples/legacy_float_probe.rs <<'RS'
+          use std::ffi::{c_char, c_double};
+          use std::hint::black_box;
+          unsafe extern "C" {
+              fn strtod(nptr: *const c_char, endptr: *mut *mut c_char) -> c_double;
+              fn modf(x: c_double, iptr: *mut c_double) -> c_double;
+          }
+          fn main() {
+              let input = black_box(b"123.625\0");
+              let mut end = std::ptr::null_mut();
+              let number = unsafe { strtod(input.as_ptr().cast(), &mut end) };
+              assert!(!end.is_null());
+              assert_eq!(unsafe { *end }, 0);
+              assert_eq!(number, 123.625);
+              let mut integer = 0.0;
+              let fraction = unsafe { modf(black_box(number), &mut integer) };
+              assert_eq!(integer, 123.0);
+              assert_eq!(fraction, 0.625);
+              println!("Rust-to-musl C floating-point ABI verified");
+          }
+          RS
+      - name: Restore verified C toolchain archive
+        id: toolchain-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: .toolchain-cache/musl-soft.tar.gz
+          key: mipsel-soft-gcc12.4-binutils2.44-musl1.2.5-33ed191-9eb9d3e-v1
+      - name: Build and verify matching soft-float GCC and musl toolchain
+        if: steps.toolchain-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker pull "$IMAGE"
+          docker run --rm -i --entrypoint /bin/bash \
+            -e TARGET -e MUSL_CROSS_MAKE_REV \
+            -v "$PWD:/home/rust/src" -w /home/rust/src \
+            "$IMAGE" -s -e -u -o pipefail <<'BASH' 2>&1 | tee build.log
+          # Build the C sysroot inside the same image to avoid host glibc drift.
+          for tool in curl git make gcc g++ bison flex patch tar xz sha1sum; do
+            command -v "$tool" || { echo "Missing build prerequisite: $tool" >&2; exit 1; }
+          done
+          git init -q -b main /tmp/musl-cross-make
+          git -C /tmp/musl-cross-make remote add origin https://github.com/richfelker/musl-cross-make.git
+          git -C /tmp/musl-cross-make fetch --depth 1 origin "$MUSL_CROSS_MAKE_REV"
+          git -C /tmp/musl-cross-make checkout --detach FETCH_HEAD
+          test "$(git -C /tmp/musl-cross-make rev-parse HEAD)" = "$MUSL_CROSS_MAKE_REV"
+          cat > /tmp/musl-cross-make/config.mak <<'MAKE'
+          TARGET = mipsel-linux-muslsf
+          OUTPUT = /opt/musl-soft
+          GCC_VER = 12.4.0
+          MUSL_VER = 1.2.5
+          BINUTILS_VER = 2.44
+          DL_CMD = curl --fail --location --retry 3 -C - -o
+          COMMON_CONFIG += --disable-nls
+          GCC_CONFIG += --enable-languages=c --disable-libquadmath --disable-decimal-float --disable-multilib
+          MAKE
+          make -C /tmp/musl-cross-make -j2
+          make -C /tmp/musl-cross-make install
+          prefix=/opt/musl-soft/bin/mipsel-linux-muslsf
+          cc="$prefix-gcc"
+          "$cc" --version
+          "$cc" -dM -E -x c /dev/null > /tmp/cc-macros
+          grep -q '__mips_soft_float' /tmp/cc-macros
+          if grep -q '__mips_hard_float' /tmp/cc-macros; then exit 1; fi
+          printf 'double f(double x) { return x + 1.0; }\nint main(void) { return f(2.0) != 3.0; }\n' \
+            | "$cc" -static -msoft-float -x c - -o /tmp/soft-probe
+          readelf -A /tmp/soft-probe
+          readelf -A /tmp/soft-probe | grep -Ei 'FP ABI:.*Soft float'
+          # Store the verified C toolchain before attempting the Rust build.
+          mkdir -p /home/rust/src/.toolchain-cache
+          tar -C /opt -czf /home/rust/src/.toolchain-cache/musl-soft.tar.gz musl-soft
+          BASH
+      - name: Save verified C toolchain archive
+        if: steps.toolchain-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: .toolchain-cache/musl-soft.tar.gz
+          key: ${{ steps.toolchain-cache.outputs.cache-primary-key }}
+      - name: Rebuild Agent with matching soft-float unwind support
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker pull "$IMAGE"
+          docker run --rm -i --entrypoint /bin/bash \
+            -e TARGET \
+            -v "$PWD:/home/rust/src" -w /home/rust/src \
+            "$IMAGE" -s -e -u -o pipefail <<'BASH' 2>&1 | tee agent-build.log
+          tar -C /opt -xzf /home/rust/src/.toolchain-cache/musl-soft.tar.gz
+          prefix=/opt/musl-soft/bin/mipsel-linux-muslsf
+          cc="$prefix-gcc"
+          "$cc" --version
+          "$cc" -dM -E -x c /dev/null > /tmp/cc-macros
+          grep -q '__mips_soft_float' /tmp/cc-macros
+          if grep -q '__mips_hard_float' /tmp/cc-macros; then exit 1; fi
+          libdir="$(rustc +nightly --print target-libdir --target "$TARGET")"
+          if [ -d "$libdir/self-contained" ]; then
+            mv "$libdir/self-contained" "$libdir/self-contained-hardfloat-unused"
+          fi
+          # GCC's exception/unwind routines live in libgcc_eh.a, not just libgcc.a.
+          gcc_lib="$("$cc" -print-libgcc-file-name)"
+          gcc_eh="$("$cc" -print-file-name=libgcc_eh.a)"
+          test -f "$gcc_lib"
+          test -f "$gcc_eh"
+          mkdir -p /opt/musl-soft/unwind
+          unwind=/opt/musl-soft/unwind/libunwind.a
+          printf 'CREATE %s\nADDLIB %s\nADDLIB %s\nSAVE\nEND\n' "$unwind" "$gcc_lib" "$gcc_eh" | "$prefix-ar" -M
+          "$prefix-ranlib" "$unwind"
+          "$prefix-nm" --defined-only "$unwind" > /tmp/unwind-symbols.txt
+          for symbol in _Unwind_Backtrace _Unwind_GetIP _Unwind_GetCFA _Unwind_FindEnclosingFunction; do
+            grep -E "[[:space:]]$symbol$" /tmp/unwind-symbols.txt
+          done
+          # Test the archive with the same external static linker before Cargo.
+          cat > /tmp/unwind-probe.c <<'C'
+          #include <unwind.h>
+          static _Unwind_Reason_Code callback(struct _Unwind_Context *ctx, void *arg) {
+              volatile _Unwind_Ptr ip = _Unwind_GetIP(ctx);
+              volatile _Unwind_Word cfa = _Unwind_GetCFA(ctx);
+              (void)ip; (void)cfa; (void)arg;
+              return _URC_END_OF_STACK;
+          }
+          int main(void) { _Unwind_Backtrace(callback, 0); return 0; }
+          C
+          "$cc" -static -msoft-float /tmp/unwind-probe.c -L/opt/musl-soft/unwind -lunwind -o /tmp/unwind-probe
+          readelf -A /tmp/unwind-probe | grep -Ei 'FP ABI:.*Soft float'
+          export PATH="/opt/musl-soft/bin:$PATH"
+          export CC_mipsel_unknown_linux_musl="$cc"
+          export AR_mipsel_unknown_linux_musl="$prefix-ar"
+          export CFLAGS_mipsel_unknown_linux_musl="-msoft-float"
+          export TARGET_CC="$cc"
+          export TARGET_AR="$prefix-ar"
+          export TARGET_RANLIB="$prefix-ranlib"
+          export CARGO_TARGET_MIPSEL_UNKNOWN_LINUX_MUSL_LINKER="$cc"
+          export RUSTFLAGS="-C linker=$cc -C link-self-contained=no -C target-feature=+crt-static -L native=/opt/musl-soft/unwind -C link-arg=-Wl,--fatal-warnings"
+          rustc +nightly --version --verbose
+          rustc +nightly --print cfg --target "$TARGET"
+          cargo +nightly build -Z cargo-lints -Z build-std=std,panic_abort \
+            --release --locked --target "$TARGET" --bin monitor-agent --example legacy_float_probe
+          BASH
+          sha256sum -c upstream-lock.sha256
+          mkdir -p dist
+          cp "target/$TARGET/release/monitor-agent" "dist/monitor-agent-$TARGET"
+          cp "target/$TARGET/release/examples/legacy_float_probe" dist/
+          chmod 755 dist/monitor-agent-* dist/legacy_float_probe
+          for binary in dist/monitor-agent-* dist/legacy_float_probe; do
+            readelf -A "$binary" | tee -a elf-attributes.txt
+            readelf -A "$binary" | grep -Ei 'FP ABI:.*Soft float'
+            readelf -l "$binary" > elf-segments.txt
+            readelf -d "$binary" > elf-dynamic.txt
+            if grep -q 'INTERP' elf-segments.txt || grep -q '(NEEDED)' elf-dynamic.txt; then
+              echo "::error::Expected a static musl executable"
+              exit 1
+            fi
+          done
+          if grep -Eiq 'uses -m(hard|soft)-float.*uses -m(hard|soft)-float|linking.*(hard.float|soft.float).*mismatch' agent-build.log; then
+            echo "::error::Mixed floating-point ABI"
+            exit 1
+          fi
+      - name: Verify agent and C ABI on a MIPS CPU without FPU
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y qemu-user
+          # QEMU's CPU help can exit nonzero after successfully listing CPUs.
+          # The actual execution with -cpu 24Kc is the mandatory CPU check.
+          qemu-mipsel --version
+          echo 'Running Rust-to-C floating-point ABI probe on 24Kc (no FPU)'
+          timeout 30 qemu-mipsel -cpu 24Kc dist/legacy_float_probe
+          echo 'Running monitor-agent startup test on 24Kc (no FPU)'
+          status=0
+          output="$(timeout 30 qemu-mipsel -cpu 24Kc "dist/monitor-agent-$TARGET" --help 2>&1)" || status=$?
+          printf '%s\n' "$output"
+          printf 'Agent exit status: %s\n' "$status"
+          test "$status" -eq 2
+          printf '%s\n' "$output" | grep -Fx "monitor-agent ${TAG#v}"
+          (cd dist && sha256sum monitor-agent-* legacy_float_probe > SHA256SUMS)
+          cp Cargo.lock examples/legacy_float_probe.rs elf-attributes.txt dist/
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: extra-${{ env.TARGET }}
+          path: dist/monitor-agent-${{ env.TARGET }}
+          if-no-files-found: error
+          retention-days: 7
+      - name: Preserve candidate validation evidence
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: evidence-${{ env.TARGET }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Preserve failure diagnostics only
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: diagnostics-mipsel-softfloat-${{ env.TAG }}
+          path: |
+            build.log
+            agent-build.log
+            elf-attributes.txt
+            elf-segments.txt
+            elf-dynamic.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
+  candidate:
+    needs: [validate, resolve, security-audit, build, tier3, pentium, mipsel_soft]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download this run's verified binaries with GitHub CLI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'extra-*' --dir raw
+          mkdir dist
+          for folder in raw/extra-*; do
+            test -d "$folder"
+            name="monitor-agent-${folder##*/extra-}"
+            test -f "$folder/$name"
+            test ! -e "dist/$name"
+            test "$(find "$folder" -type f | wc -l)" -eq 1
+            install -m 0755 "$folder/$name" "dist/$name"
+          done
+      - name: Require exact 16 targets and generate SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          cat > /tmp/expected-targets <<'EOF'
+          monitor-agent-arm-unknown-linux-musleabi
+          monitor-agent-arm-unknown-linux-musleabihf
+          monitor-agent-armv5te-unknown-linux-musleabi
+          monitor-agent-armv7-unknown-linux-musleabi
+          monitor-agent-armv7-unknown-linux-musleabihf
+          monitor-agent-i586-unknown-linux-musl
+          monitor-agent-i686-unknown-linux-musl
+          monitor-agent-loongarch64-unknown-linux-musl
+          monitor-agent-mips-unknown-linux-musl
+          monitor-agent-mips64-unknown-linux-muslabi64
+          monitor-agent-mips64el-unknown-linux-muslabi64
+          monitor-agent-mipsel-unknown-linux-musl
+          monitor-agent-powerpc64-unknown-linux-musl
+          monitor-agent-powerpc64le-unknown-linux-musl
+          monitor-agent-riscv64gc-unknown-linux-musl
+          monitor-agent-s390x-unknown-linux-musl
+          EOF
+          find . -maxdepth 1 -type f -name 'monitor-agent-*' -printf '%f\n' | LC_ALL=C sort > /tmp/actual-targets
+          LC_ALL=C sort -o /tmp/expected-targets /tmp/expected-targets
+          diff -u /tmp/expected-targets /tmp/actual-targets
+          while IFS= read -r binary; do test -s "$binary"; done < /tmp/expected-targets
+          sha256sum monitor-agent-* > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          echo 'All 16 candidate binaries verified.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Include audited lockfiles and source provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ needs.resolve.outputs.source_sha }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          PUBLISH_TAG: ${{ needs.resolve.outputs.publish_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" -n audited-lockfiles --dir dist
+          test -s dist/Cargo.upstream.lock
+          test -s dist/Cargo.i586.lock
+          printf 'upstream_tag=%s\nupstream_sha=%s\nfork_sha=%s\nrelease_tag=%s\n' "$TAG" "$SOURCE_SHA" "$GITHUB_SHA" "$PUBLISH_TAG" > dist/BUILD-INFO
+          (cd dist && sha256sum Cargo.upstream.lock Cargo.i586.lock BUILD-INFO >> SHA256SUMS && sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: linux-16-candidate-${{ needs.resolve.outputs.publish_tag }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [resolve, candidate]
+    if: github.ref == 'refs/heads/main' && needs.resolve.outputs.build == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: extra-*
-          path: dist
-          merge-multiple: true
-
-      - name: Verify required build and make checksums
-        shell: bash
+      - name: Recheck immutable release candidate and publish
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.resolve.outputs.tag }}
-          RELEASE: ${{ needs.resolve.outputs.release_tag }}
-        run: |
-          set -euo pipefail
-          test -s dist/monitor-agent-armv7-unknown-linux-musleabihf
-          # A security rebuild must not drop architectures available in the old release.
-          if [[ "$RELEASE" != "extra-$TAG" ]]; then
-            published="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,isDraft,isPrerelease --jq '.[] | select(.isDraft == false and .isPrerelease == false) | .tagName')"
-            previous="$(printf '%s\n' "$published" | awk -v base="extra-$TAG" '$0 == base || (index($0, base "-security.") == 1 && substr($0, length(base)+11) ~ /^[1-9][0-9]*$/)' | sort -V)"
-            while IFS= read -r old; do
-              [[ -n "$old" && "$old" != "$RELEASE" ]] || continue
-              names="$(gh release view "$old" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
-              while IFS= read -r name; do
-                case "$name" in monitor-agent-*) test -s "dist/$name" || { echo "::error::Security rebuild missing $name from $old"; exit 1; } ;; esac
-              done <<< "$names"
-            done <<< "$previous"
-          fi
-          ( cd dist && sha256sum monitor-agent-* > SHA256SUMS )
-          ( cd dist && ls -1 monitor-agent-* ) >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Publish unofficial extras (unsigned)
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.resolve.outputs.tag }}
-          RELEASE: ${{ needs.resolve.outputs.release_tag }}
+          LOCK_TAG: ${{ needs.resolve.outputs.release_tag }}
+          PUBLISH_TAG: ${{ needs.resolve.outputs.publish_tag }}
+          SOURCE_SHA: ${{ needs.resolve.outputs.source_sha }}
         shell: bash
         run: |
           set -euo pipefail
-          notes="Unofficial unsigned builds of monitor-probe/agent $TAG for additional Linux architectures. Verify on actual hardware. Official Hub signature verification is unchanged."
-          if [[ "$RELEASE" != "extra-$TAG" ]]; then
-            notes="$notes Security rebuild: patched dependency lockfile at security/$RELEASE/Cargo.lock; upstream source version unchanged."
+          [[ "$PUBLISH_TAG" =~ ^extra-v[0-9]+\.[0-9]+\.[0-9]+(-security\.[1-9][0-9]*)?(-compat\.[1-9][0-9]*)?$ ]]
+          test "$(gh release view --repo monitor-probe/agent --json tagName -q .tagName)" = "$TAG"
+          test "$(gh api "repos/monitor-probe/agent/commits/$TAG" --jq .sha)" = "$SOURCE_SHA"
+          refs="$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$PUBLISH_TAG" --jq '.[].ref')"
+          if grep -Fxq "refs/tags/$PUBLISH_TAG" <<< "$refs"; then
+            echo "::error::Tag $PUBLISH_TAG already exists; refusing to overwrite"
+            exit 1
           fi
-          gh release create "$RELEASE" dist/* \
-            --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" \
-            --title "Extra Linux agent builds ($RELEASE)" \
-            --notes "$notes" \
-            --latest
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" -n "linux-16-candidate-$PUBLISH_TAG" --dir dist
+          (cd dist && sha256sum -c SHA256SUMS)
+          test "$(find dist -maxdepth 1 -type f -name 'monitor-agent-*' | wc -l)" -eq 16
+          test "$(find dist -maxdepth 1 -type f | wc -l)" -eq 20
+          grep -Fx "release_tag=$PUBLISH_TAG" dist/BUILD-INFO
+          grep -Fx "fork_sha=$GITHUB_SHA" dist/BUILD-INFO
+          grep -Fx "upstream_sha=$SOURCE_SHA" dist/BUILD-INFO
+          notes="Unofficial unsigned builds of monitor-probe/agent $TAG ($SOURCE_SHA). All 16 extra Linux architectures passed static-link and QEMU startup checks. i586 uses the reviewed OpenSSL TLS provider; MIPSEL uses a matching soft-float C toolchain. Verify on real hardware. Official Hub signature verification is unchanged. See BUILD-INFO and both audited Cargo lockfiles."
+          if [[ "$LOCK_TAG" != "extra-$TAG" ]]; then
+            notes="$notes Security lock revision: $LOCK_TAG."
+          fi
+          gh release create "$PUBLISH_TAG" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Extra Linux agent builds ($PUBLISH_TAG)" --notes "$notes" --latest
+          echo "Published $PUBLISH_TAG" >> "$GITHUB_STEP_SUMMARY"
