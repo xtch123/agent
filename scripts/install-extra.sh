@@ -21,6 +21,7 @@ INTERVAL=""
 TARGET=""
 UPGRADE=0
 INSECURE=0
+PRINT_TARGET=0
 
 usage() {
   cat <<'EOF'
@@ -31,6 +32,7 @@ Upgrade (reuse token and settings):
 Options:
   --repo OWNER/REPO  alternate GitHub Fork (default xtch123/agent)
   --target TRIPLE    override architecture auto detection
+  --print-target     print selected target without installing
   --insecure         allow http:// Hub (plaintext token)
 The upstream Linux x86_64/aarch64 Agent should use the official Hub installer.
 EOF
@@ -50,11 +52,64 @@ while [ "$#" -gt 0 ]; do
       esac
       shift 2 ;;
     --upgrade) UPGRADE=1; shift ;;
+    --print-target) PRINT_TARGET=1; shift ;;
     --insecure) INSECURE=1; shift ;;
     --help|-h) usage; exit 0 ;;
     *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
 done
+
+select_target() {
+  if [ -z "$TARGET" ]; then
+    case "$(uname -m)" in
+      armv7*|armv7l) TARGET=armv7-unknown-linux-musleabihf ;;
+      armv6*|armv6l) TARGET=arm-unknown-linux-musleabihf ;;
+      armv5*) TARGET=armv5te-unknown-linux-musleabi ;;
+      i386|i486) echo "i586 build requires at least a Pentium-class CPU" >&2; exit 2 ;;
+      i586) TARGET=i586-unknown-linux-musl ;;
+      i686) TARGET=i686-unknown-linux-musl ;;
+      riscv64) TARGET=riscv64gc-unknown-linux-musl ;;
+      loongarch64) TARGET=loongarch64-unknown-linux-musl ;;
+      ppc64le) TARGET=powerpc64le-unknown-linux-musl ;;
+      ppc64) TARGET=powerpc64-unknown-linux-musl ;;
+      mips*)
+        # uname can report mips for either endian and mips64 on 32-bit userlands.
+        # ELF EI_CLASS / EI_DATA of this shell identifies the actual userspace.
+        elf=$(od -An -tu1 -j 4 -N 2 "/proc/$/exe" 2>/dev/null) || {
+          echo "Cannot detect MIPS userspace ELF; pass --target" >&2; exit 2;
+        }
+        set -- $elf
+        case "$*" in
+          '1 1') TARGET=mipsel-unknown-linux-musl ;;
+          '1 2') TARGET=mips-unknown-linux-musl ;;
+          '2 1') TARGET=mips64el-unknown-linux-muslabi64 ;;
+          '2 2') TARGET=mips64-unknown-linux-muslabi64 ;;
+          *) echo "Unknown MIPS ELF class/endianness; pass --target" >&2; exit 2 ;;
+        esac ;;
+      s390x) TARGET=s390x-unknown-linux-musl ;;
+      x86_64|aarch64|arm64) echo "Already officially supported; use Hub install.sh" >&2; exit 2 ;;
+      *) echo "Unknown architecture; pass --target if a build exists" >&2; exit 2 ;;
+    esac
+  fi
+  case "$TARGET" in
+    armv7-unknown-linux-musleabihf|armv7-unknown-linux-musleabi|\
+    arm-unknown-linux-musleabihf|arm-unknown-linux-musleabi|\
+    armv5te-unknown-linux-musleabi|i686-unknown-linux-musl|\
+    i586-unknown-linux-musl|riscv64gc-unknown-linux-musl|\
+    loongarch64-unknown-linux-musl|powerpc64le-unknown-linux-musl|\
+    powerpc64-unknown-linux-musl|mips-unknown-linux-musl|\
+    mipsel-unknown-linux-musl|mips64-unknown-linux-muslabi64|\
+    mips64el-unknown-linux-muslabi64|s390x-unknown-linux-musl) : ;;
+    *) echo "Not a listed extra build: $TARGET" >&2; exit 2 ;;
+  esac
+}
+
+if [ "$PRINT_TARGET" = 1 ]; then
+  [ "$UPGRADE" = 0 ] || { echo "--print-target cannot be combined with --upgrade" >&2; exit 2; }
+  select_target
+  printf '%s\n' "$TARGET"
+  exit 0
+fi
 
 [ "$(id -u)" = 0 ] || { echo "Run as root" >&2; exit 1; }
 case "$REPO" in
@@ -71,6 +126,8 @@ read_env() {
 }
 if [ "$UPGRADE" = 1 ]; then
   [ -f "$MARKER" ] || { echo "Refusing to replace an official/unknown Agent (marker missing)" >&2; exit 1; }
+  # Preserve explicit soft-float and other manual target choices on upgrade.
+  [ -n "$TARGET" ] || TARGET=$(cat "$MARKER")
   SERVER=$(read_env MONITOR_SERVER)
   TOKEN=$(read_env MONITOR_TOKEN)
   [ -n "$IFACE" ] || IFACE=$(read_env MONITOR_IFACE)
@@ -94,37 +151,7 @@ case "$INTERVAL" in ''|*[!0-9]*) echo "Bad interval" >&2; exit 2 ;; esac
 [ "$INTERVAL" -ge 1 ] && [ "$INTERVAL" -le 3600 ] || { echo "Interval must be 1..3600" >&2; exit 2; }
 case "$IFACE" in *[!A-Za-z0-9._,-]*) echo "Bad interface list" >&2; exit 2 ;; esac
 
-if [ -z "$TARGET" ]; then
-  case "$(uname -m)" in
-    armv7*|armv7l) TARGET=armv7-unknown-linux-musleabihf ;;
-    armv6*|armv6l) TARGET=arm-unknown-linux-musleabihf ;;
-    armv5*) TARGET=armv5te-unknown-linux-musleabi ;;
-    i386|i486|i586) TARGET=i586-unknown-linux-musl ;;
-    i686) TARGET=i686-unknown-linux-musl ;;
-    riscv64) TARGET=riscv64gc-unknown-linux-musl ;;
-    loongarch64) TARGET=loongarch64-unknown-linux-musl ;;
-    ppc64le) TARGET=powerpc64le-unknown-linux-musl ;;
-    ppc64) TARGET=powerpc64-unknown-linux-musl ;;
-    mips) TARGET=mips-unknown-linux-musl ;;
-    mipsel) TARGET=mipsel-unknown-linux-musl ;;
-    mips64) TARGET=mips64-unknown-linux-muslabi64 ;;
-    mips64el) TARGET=mips64el-unknown-linux-muslabi64 ;;
-    s390x) TARGET=s390x-unknown-linux-musl ;;
-    x86_64|aarch64|arm64) echo "Already officially supported; use Hub install.sh" >&2; exit 2 ;;
-    *) echo "Unknown architecture; pass --target if a build exists" >&2; exit 2 ;;
-  esac
-fi
-case "$TARGET" in
-  armv7-unknown-linux-musleabihf|armv7-unknown-linux-musleabi|\
-  arm-unknown-linux-musleabihf|arm-unknown-linux-musleabi|\
-  armv5te-unknown-linux-musleabi|i686-unknown-linux-musl|\
-  i586-unknown-linux-musl|riscv64gc-unknown-linux-musl|\
-  loongarch64-unknown-linux-musl|powerpc64le-unknown-linux-musl|\
-  powerpc64-unknown-linux-musl|mips-unknown-linux-musl|\
-  mipsel-unknown-linux-musl|mips64-unknown-linux-muslabi64|\
-  mips64el-unknown-linux-muslabi64|s390x-unknown-linux-musl) : ;;
-  *) echo "Not a listed extra build: $TARGET" >&2; exit 2 ;;
-esac
+select_target
 
 # Download and verify before stopping the current process.
 filename="monitor-agent-$TARGET"
@@ -139,8 +166,11 @@ curl -fLSs --retry 3 --connect-timeout 10 --max-time 240 \
   -o "$tmp/$filename" "$base/$filename"
 printf '%s  %s\n' "$expected" "$tmp/$filename" | sha256sum -c - >/dev/null
 chmod 755 "$tmp/$filename"
-("$tmp/$filename" --help 2>&1 || :) | grep -q 'monitor-agent' || {
-  echo "Binary not executable on this CPU/ABI" >&2
+status=0
+output=$("$tmp/$filename" --help 2>&1) || status=$?
+case "$status" in 0|2) : ;; *) echo "Binary startup failed (exit $status)" >&2; exit 1 ;; esac
+printf '%s\n' "$output" | grep -Eq '^monitor-agent [0-9]+\.[0-9]+\.[0-9]+([[:space:]]|$)' || {
+  echo "Binary not executable on this CPU/ABI or missing version banner" >&2
   exit 1
 }
 echo "Verified $filename"
