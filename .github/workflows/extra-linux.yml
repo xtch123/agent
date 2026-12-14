@@ -10,6 +10,7 @@ on:
       - .github/workflows/extra-linux.yml
       - scripts/install-extra.sh
       - scripts/test-install-extra.py
+      - scripts/test-install-extra-container.sh
       - scripts/release-version.py
       - scripts/test-release-version.py
       - 'compat/**'
@@ -997,6 +998,20 @@ jobs:
           test -s dist/Cargo.i586.lock
           printf 'upstream_tag=%s\nupstream_sha=%s\nfork_sha=%s\nrelease_tag=%s\n' "$TAG" "$SOURCE_SHA" "$GITHUB_SHA" "$PUBLISH_TAG" > dist/BUILD-INFO
           (cd dist && sha256sum Cargo.upstream.lock Cargo.i586.lock BUILD-INFO >> SHA256SUMS && sha256sum -c SHA256SUMS)
+      - name: Checkout installer integration tests
+        uses: actions/checkout@v7
+        with:
+          path: .fork-config
+          persist-credentials: false
+      - name: Test real installation and upgrade in isolated Linux container
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker pull debian:bookworm-slim
+          docker run --rm --network none \
+            -v "$PWD/dist:/fixtures:ro" \
+            -v "$PWD/.fork-config/scripts:/scripts:ro" \
+            debian:bookworm-slim sh /scripts/test-install-extra-container.sh
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: linux-16-candidate-${{ needs.resolve.outputs.publish_tag }}
