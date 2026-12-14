@@ -7,11 +7,14 @@ on:
     paths:
       - .github/workflows/release-candidate-linux.yml
       - scripts/install-extra.sh
+      - scripts/test-install-extra.py
+      - 'compat/**'
       - 'security/**'
   workflow_dispatch:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: linux-16-candidate-${{ github.ref }}
@@ -28,6 +31,7 @@ jobs:
           bash -n scripts/install-extra.sh
           sh scripts/install-extra.sh --help >/dev/null
           python3 scripts/test-release-version.py
+          python3 scripts/test-install-extra.py
 
   resolve:
     runs-on: ubuntu-latest
@@ -433,6 +437,24 @@ jobs:
           version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
           test "v$version" = "$TAG"
 
+      - name: Checkout reviewed i586 dependency lock
+        uses: actions/checkout@v7
+        with:
+          path: .compat-config
+          persist-credentials: false
+      - name: Select exact reviewed i586 lock
+        env:
+          RELEASE: ${{ needs.resolve.outputs.release_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=".compat-config/compat/i586/$RELEASE/Cargo.lock"
+          test -s "$source" || { echo "::error::Missing reviewed i586 dependency lock for $RELEASE; review the new upstream version before publishing"; exit 1; }
+          if [[ "$RELEASE" == extra-v1.3.1 ]]; then
+            printf '%s  %s\n' '3f338d22e4fb893aa34b4e350ed4f4f34ef8d955fbd85c835daa9d9b4a5013ef' "$source" | sha256sum -c -
+          fi
+          cp "$source" Cargo.lock
+          rm -rf .compat-config
       - name: Prepare isolated OpenSSL provider candidate
         shell: bash
         run: |
@@ -492,7 +514,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo tree --target "$TARGET" > candidate-dependencies.txt
+          cargo tree --locked --target "$TARGET" > candidate-dependencies.txt
           cargo tree --locked --target "$TARGET" -e normal > runtime-dependencies.txt
           if grep -Eq '(^|[[:space:]])ring v[0-9]' runtime-dependencies.txt; then
             echo "::error::ring remains in the i586 runtime dependency graph"
@@ -564,6 +586,37 @@ jobs:
           cp Cargo.lock candidate-dependencies.txt runtime-dependencies.txt dist/
           git diff -- Cargo.toml src/main.rs > dist/experimental-source.patch
           cp examples/legacy_tls_probe.rs dist/
+      - name: Verify production i586 Agent against real Hub on emulated Pentium
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o hub-e2e.sh https://raw.githubusercontent.com/monitor-probe/monitor/0d55ea20354ccb913dfba9a8b854b37123856315/scripts/e2e.sh
+          curl -fsSL --retry 3 -o monitor-hub https://github.com/monitor-probe/monitor/releases/latest/download/monitor-hub-x86_64-unknown-linux-musl
+          chmod 755 monitor-hub
+          cat > agent-pentium <<'SH'
+          #!/bin/sh
+          exec qemu-i386 -cpu pentium "$(dirname "$0")/dist/monitor-agent-i586-unknown-linux-musl" "$@"
+          SH
+          chmod 755 agent-pentium
+          timeout 100 sh hub-e2e.sh ./monitor-hub ./agent-pentium
+      - name: Verify production i586 Agent rejects an untrusted TLS certificate
+        shell: bash
+        run: |
+          set -euo pipefail
+          openssl s_server -accept 127.0.0.1:18443 -cert leaf.pem -key leaf.key -tls1_2 -www > untrusted-server.log 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          sleep 1
+          kill -0 "$server"
+          status=0
+          timeout 15 ./agent-pentium --server https://localhost:18443 --token test-only-token --interval 1 > untrusted-agent.log 2>&1 || status=$?
+          cat untrusted-agent.log
+          test "$status" -eq 124
+          grep -Ei 'invalid peer certificate|UnknownIssuer|unknown issuer|certificate verify failed' untrusted-agent.log
+          if grep -q 'connected to' untrusted-agent.log; then
+            echo "::error::Unexpected authenticated session with untrusted certificate"
+            exit 1
+          fi
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: extra-${{ env.TARGET }}
@@ -845,11 +898,22 @@ jobs:
     needs: [validate, resolve, security-audit, build, tier3, pentium, mipsel_soft]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v7
-        with:
-          pattern: extra-*
-          path: dist
-          merge-multiple: true
+      - name: Download this run's verified binaries with GitHub CLI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'extra-*' --dir raw
+          mkdir dist
+          for folder in raw/extra-*; do
+            test -d "$folder"
+            name="monitor-agent-${folder##*/extra-}"
+            test -f "$folder/$name"
+            test ! -e "dist/$name"
+            test "$(find "$folder" -type f | wc -l)" -eq 1
+            install -m 0755 "$folder/$name" "dist/$name"
+          done
       - name: Require exact 16 targets and generate SHA256SUMS
         shell: bash
         run: |
