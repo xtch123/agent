@@ -87,6 +87,19 @@ jobs:
               rustup toolchain install "$NIGHTLY" --profile minimal --component rust-src
               rustc +"$NIGHTLY" --version
               rustc +"$NIGHTLY" --print target-list | grep -Fx "$TARGET"
+              # build-std supplies Rust libraries, not musl/GCC startup objects.
+              # Use the image's native cross-GCC sysroot for CRT and libc.
+              cc="$TARGET-gcc"
+              command -v "$cc"
+              "$cc" -print-sysroot
+              for obj in crt1.o crti.o crtbegin.o crtend.o crtn.o libc.a; do
+                p="$("$cc" -print-file-name="$obj")"
+                printf "%s: %s\n" "$obj" "$p"
+                test -f "$p"
+              done
+              # Verify the external C toolchain can really link a static executable.
+              printf "int main(void) { return 0; }\n" | "$cc" -static -x c - -o /tmp/crt-probe
+              export RUSTFLAGS="-C linker=$cc -C link-self-contained=no -C target-feature=+crt-static"
               cargo +"$NIGHTLY" build -Z build-std=std,panic_abort --release --locked --target "$TARGET"
             '
           sha256sum -c upstream-lock.sha256
@@ -95,7 +108,9 @@ jobs:
           chmod 755 "dist/monitor-agent-$TARGET"
           file "dist/monitor-agent-$TARGET"
           readelf -h "dist/monitor-agent-$TARGET"
-          if readelf -l "dist/monitor-agent-$TARGET" | grep -q 'INTERP'; then
+          readelf -l "dist/monitor-agent-$TARGET" > elf-segments.txt
+          readelf -d "dist/monitor-agent-$TARGET" > elf-dynamic.txt
+          if grep -q 'INTERP' elf-segments.txt || grep -q '(NEEDED)' elf-dynamic.txt; then
             echo "::error::Expected a statically linked musl binary"
             exit 1
           fi
