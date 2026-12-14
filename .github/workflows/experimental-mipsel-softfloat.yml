@@ -208,11 +208,16 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y qemu-user
-          qemu-mipsel -cpu help
+          # QEMU's CPU help can exit nonzero after successfully listing CPUs.
+          # The actual execution with -cpu 24Kc is the mandatory CPU check.
+          qemu-mipsel --version
+          echo 'Running Rust-to-C floating-point ABI probe on 24Kc (no FPU)'
           timeout 30 qemu-mipsel -cpu 24Kc dist/legacy_float_probe
+          echo 'Running monitor-agent startup test on 24Kc (no FPU)'
           status=0
           output="$(timeout 30 qemu-mipsel -cpu 24Kc "dist/monitor-agent-$TARGET" --help 2>&1)" || status=$?
           printf '%s\n' "$output"
+          printf 'Agent exit status: %s\n' "$status"
           test "$status" -eq 2
           printf '%s\n' "$output" | grep -Fx "monitor-agent ${TAG#v}"
           (cd dist && sha256sum monitor-agent-* legacy_float_probe > SHA256SUMS)
