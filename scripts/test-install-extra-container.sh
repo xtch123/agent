@@ -23,10 +23,22 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 case "$url" in
-  https://github.com/xtch123/agent/releases/latest/download/SHA256SUMS|https://github.com/xtch123/agent/releases/latest/download/monitor-agent-i686-unknown-linux-musl) ;;
+  https://github.com/xtch123/agent/releases/latest/download/SHA256SUMS|https://github.com/xtch123/agent/releases/latest/download/monitor-agent-i686-unknown-linux-musl|https://github.com/xtch123/agent/releases/latest/download/monitor-agent-i586-unknown-linux-musl) ;;
   *) echo "Unexpected fixture URL: $url" >&2; exit 1 ;;
 esac
 test -n "$out"
+if [ "$(printenv FAIL_START || echo 0)" = 1 ]; then
+  case "$url" in
+    */SHA256SUMS)
+      (cd /tmp/fail-fixture && sha256sum monitor-agent-i586-unknown-linux-musl) > "$out"
+      ;;
+    */monitor-agent-i586-unknown-linux-musl)
+      cp /tmp/fail-fixture/monitor-agent-i586-unknown-linux-musl "$out"
+      ;;
+    *) exit 1 ;;
+  esac
+  exit 0
+fi
 cp "/fixtures/$(basename "$url")" "$out"
 if [ "$url" != "https://github.com/xtch123/agent/releases/latest/download/SHA256SUMS" ] && [ "$(printenv CORRUPT || echo 0)" = 1 ]; then
   printf 'corrupt fixture\n' >> "$out"
@@ -72,5 +84,26 @@ fi
 check_process
 mv /opt/monitor/.extra-agent.saved /opt/monitor/.extra-agent
 check_config
-kill "$new_pid"
-echo 'Real i686 install, upgrade, settings preservation, checksum rejection and unmarked Agent protection passed.'
+
+# The replacement passes checksum and --help, then dies at runtime.
+# Force a different architecture/interval to catch mismatched rollback metadata.
+mkdir /tmp/fail-fixture
+cat > /tmp/fail-fixture/monitor-agent-i586-unknown-linux-musl <<'FAIL'
+#!/bin/sh
+if [ "$#" -eq 1 ] && [ "$1" = --help ]; then
+  echo 'monitor-agent 1.3.1'
+  exit 2
+fi
+exit 1
+FAIL
+chmod 755 /tmp/fail-fixture/monitor-agent-i586-unknown-linux-musl
+if FAIL_START=1 sh /scripts/install-extra.sh --upgrade --target i586-unknown-linux-musl --interval 9; then
+  echo 'Failed startup was accepted' >&2
+  exit 1
+fi
+check_process
+check_config
+cmp /opt/monitor/monitor-agent /fixtures/monitor-agent-i686-unknown-linux-musl
+test "$(stat -c %a /opt/monitor/agent.env)" = 600
+kill "$(cat /opt/monitor/.extra-agent.pid)"
+echo 'Real i686 install, upgrade, settings preservation, checksum rejection, unmarked Agent protection and startup rollback passed.'
